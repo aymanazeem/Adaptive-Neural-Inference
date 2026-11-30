@@ -11,7 +11,7 @@ PIP := ./.venv/bin/pip
 help:
 	@echo "Targets, in the order a fresh clone runs them:"
 	@echo "  install   create ./.venv if missing and install the pinned packages (PYTHON=... picks Python 3.12 to 3.14)"
-	@echo "  data      download CLINC150 at a pinned commit and check its fingerprint and sizes"
+	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data"
 	@echo "  test      run the test suite"
 	@echo "  clean     remove __pycache__"
 
@@ -26,6 +26,7 @@ $(PIP):
 data:
 	$(PY) -m src.download
 	$(PY) -m src.data
+	$(PY) -m src.tokens
 
 test:
 	$(PY) -m pytest -q

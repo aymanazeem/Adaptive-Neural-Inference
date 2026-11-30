@@ -64,5 +64,60 @@ This file records the main choices behind the project: what I decided, what I co
 - a download with the wrong fingerprint is discarded, and an existing file that doesn't match is refused and left alone;
 - a download resumes after a reset connection, and after a server closes the connection early without reporting an error;
 - a server that ignores the resume request restarts the file cleanly, and a partial file that is already complete is accepted;
-- a busy or failing server (HTTP 408, 429 and 5xx responses) is tried again;
+- a busy or failing server (HTTP 408, 429 and 5xx responses), a refused connection, a failed name lookup, a timeout and a network that is down are tried again;
 - a missing file, a certificate failure and a file that can't be written stop the download at once.
+
+## The pretrained network: BERT-base
+
+**Decision.** Every model starts from BERT-base, uncased ([Devlin and others, 2019](https://aclanthology.org/N19-1423/)), at revision `86b5e09` of Google's repository on Hugging Face. It has 12 layers, a vector of 768 numbers per word piece, 109 million weights and a vocabulary of 30,522 word pieces. Its file's fingerprint is pinned in `src/config.py`, like the data's.
+
+**Why.**
+- Starting from a pretrained network pays off on CLINC150. In Larson and others' Table 2, fine-tuned BERT reached 96.2% in-scope accuracy with a threshold, against 93.4% for the next best, a small network on pretrained sentence vectors, and 88.2% to 90.9% for classifiers built on word counts or word vectors.
+- Much of the work on early exits for text builds on it, including DeeBERT ([Xin and others, 2020](https://aclanthology.org/2020.acl-main.204/)), PABEE ([Zhou and others, 2020](https://arxiv.org/abs/2006.04152)) and CascadeBERT ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), as does Zhou and others' (2023) early-exit method on CLINC150. So my results can be set beside theirs.
+- Its 12 layers give 12 places to stop.
+- It is licensed under Apache 2.0, and published as a safetensors file, a format that holds only numbers, so loading it runs no code.
+
+**Alternatives.**
+- **RoBERTa-base** spotted out-of-scope requests on CLINC150 better than BERT-base in [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778), with an AUROC of 98.4 against 97.3 (Table 2). But it splits words differently, and less of the early-exit work uses it.
+- **DistilBERT**, a 6-layer copy of BERT trained to imitate it, has only 6 places to stop. As a separately pretrained small network it would make a further comparison, which I list as future work.
+- **The compact BERTs of [Turc and others (2019)](https://arxiv.org/abs/1908.08962)** are separately pretrained too, and most are published only as Python pickle files, which can run code when loaded.
+- **A network trained from scratch** on CLINC150's 15,000 training requests. Larson and others' results above suggest it would be less accurate.
+
+**Evidence.** `make data` checks the weights' fingerprint and reports that requests average 11.0 word pieces, counting the markers BERT adds, and that the longest has 33, so the limit of 64 never cuts one.
+
+**Trade-offs.** 109 million weights is a great deal for 150 intents, and the file is 440 MB. That is the point of the study, though: a large network gives early exits the most room to save.
+
+## Writing the network in PyTorch
+
+**Decision.** I wrote BERT's layers in PyTorch, in `src/encoder.py`, together with a loader that maps the published weights onto them. Each layer is self-attention, computed with PyTorch's `scaled_dot_product_attention`, then a feed-forward network, each followed by a residual connection and layer normalisation. The model runs the layers one at a time, so it can stop at any exit and skip the layers above it.
+
+**Why.**
+- Stopping early needs control over each layer. Hugging Face's `BertModel` runs all 12 layers in one call. Asking it for every layer's output still runs every layer, so it would save nothing.
+- The project is meant to show how the network works, not to wrap a library.
+- When it runs, the model needs only PyTorch, the tokenizers library and the safetensors library.
+
+**Alternatives.**
+- **Driving Hugging Face's layers from my own loop.** This would work, but it would tie the code to the library's internal names, which change between versions.
+- **DeeBERT's published code**, kept among Hugging Face's research examples, was written for an older version of that library.
+
+**Evidence.**
+- On every run of the checks on GitHub, a small BERT with random weights gives the same output in my code as in Hugging Face's `BertModel`, to within 0.00001 at every layer and in the pooler. Weights named the older way load identically, and a missing weight is reported by name.
+- With Google's weights, on this computer, my layers agree with Hugging Face's to within 0.00005 at all 13 hidden states and the pooler, on six requests.
+- Stopping early gives exactly the answer the same exit gives when every layer runs, and a test confirms the layers above it never run.
+
+**Trade-offs.** Keeping the layer code correct is my job rather than a library's. The comparisons with the reference implementation guard it.
+
+## The exits
+
+**Decision.** Each exit reads the vector of the first word piece, the [CLS] marker, after its layer. It passes it through a dense layer with tanh, then dropout, then a linear layer that gives each intent a score, called a logit. Every exit's dense layer starts from BERT's pretrained pooler, the dense layer BERT learned for whole-sentence tasks. The final linear layer starts from small random weights, drawn as BERT draws them for new layers.
+
+**Why.**
+- This is DeeBERT's exit, in its published code, and the classifier BERT itself uses after its last layer. So the full model's only exit and a multi-exit model's last exit are built the same way.
+- It is cheap. An exit costs 705,024 multiply-adds, 0.9% of a layer's 78 million at the average length of 11 word pieces, and 12 exits add 7.8 million weights to the full model's 110 million, 7.1%.
+
+**Alternatives.**
+- **A single linear layer**, as in PABEE and BERxiT ([Xin and others, 2021](https://aclanthology.org/2021.eacl-main.8/)), is cheaper still, but an early layer's [CLS] vector may need more reshaping to be read.
+- **A heavier exit with its own attention**, as in FastBERT ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/)), costs 46.1 million FLOPs at 128 word pieces against 1,810 million for a layer (its Table 1). With CLINC150's short requests its share of the cost would be far larger.
+- **Averaging all the word pieces' vectors** instead of reading [CLS] alone.
+
+**Uncertain.** I took this design from the literature and haven't compared the alternatives on this data.

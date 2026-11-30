@@ -26,5 +26,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # PyTorch's CPU-only build: the default Linux build brings gigabytes of GPU libraries the tests never use.
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' requirements.txt)"
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest
