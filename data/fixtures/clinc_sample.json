@@ -1,0 +1,65 @@
+{
+  "train": [
+    ["what is my account balance", "balance"],
+    ["how much money do i have", "balance"],
+    ["tell me my balance", "balance"],
+    ["check my bank balance", "balance"],
+    ["how much is in my checking account", "balance"],
+    ["what's left in my savings", "balance"],
+    ["show my current balance", "balance"],
+    ["do i have enough money in my account", "balance"],
+    ["send fifty dollars to sam", "transfer"],
+    ["move money from savings to checking", "transfer"],
+    ["transfer 100 to my mom", "transfer"],
+    ["i want to send money to my friend", "transfer"],
+    ["wire money to account 1234", "transfer"],
+    ["make a transfer to john", "transfer"],
+    ["pay back alex twenty pounds", "transfer"],
+    ["shift 200 from checking to savings", "transfer"],
+    ["what's the weather like today", "weather"],
+    ["will it rain tomorrow", "weather"],
+    ["how hot is it outside", "weather"],
+    ["is it going to snow this weekend", "weather"],
+    ["weather forecast for london", "weather"],
+    ["do i need an umbrella today", "weather"],
+    ["how cold will it be tonight", "weather"],
+    ["what's the temperature in paris", "weather"]
+  ],
+  "val": [
+    ["balance of my account please", "balance"],
+    ["how much cash is in my account", "balance"],
+    ["what does my balance look like", "balance"],
+    ["transfer money to dave", "transfer"],
+    ["send cash to my sister", "transfer"],
+    ["move 30 dollars into savings", "transfer"],
+    ["is it sunny outside", "weather"],
+    ["will there be a storm later", "weather"],
+    ["what is the forecast for monday", "weather"]
+  ],
+  "test": [
+    ["what's my balance", "balance"],
+    ["how much money is in savings", "balance"],
+    ["can you check my balance", "balance"],
+    ["please transfer funds to maria", "transfer"],
+    ["send ten dollars to bob", "transfer"],
+    ["move money between my accounts", "transfer"],
+    ["what is the weather in tokyo", "weather"],
+    ["is it raining right now", "weather"],
+    ["Whats the weather like today?", "weather"]
+  ],
+  "oos_train": [
+    ["how do i bake bread", "oos"],
+    ["who won the football game", "oos"]
+  ],
+  "oos_val": [
+    ["tell me a joke about cats", "oos"],
+    ["what is the meaning of life", "oos"],
+    ["how tall is mount everest", "oos"]
+  ],
+  "oos_test": [
+    ["how do i fix a flat tyre", "oos"],
+    ["what's a good name for a dog", "oos"],
+    ["translate hello into french", "oos"],
+    ["who wrote hamlet", "oos"]
+  ]
+}
