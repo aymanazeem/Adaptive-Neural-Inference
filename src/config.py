@@ -19,6 +19,12 @@ class Download:
     sha256: str
 
 
+# A download tries this many times in one run, waiting twice as long after each failure, up to
+# the longest wait. What arrived is kept, so the next run resumes from there.
+DOWNLOAD_ATTEMPTS = 6
+DOWNLOAD_TIMEOUT = 60  # seconds without data before a try counts as failed
+DOWNLOAD_LONGEST_WAIT = 30  # seconds
+
 # CLINC150 (Larson and others, 2019), CC BY 3.0, pinned to the last commit of its repository.
 CLINC_COMMIT = "828f8093932c8fe6ca7936c3d2e52903b1c523de"
 CLINC_FULL = Download(
@@ -32,11 +38,13 @@ DOWNLOADS = (CLINC_FULL,)
 # The label the dataset gives to requests outside its 150 supported intents.
 OOS_INTENT = "oos"
 
-# The sizes Larson and others published for the full version: 100 training, 20 validation and
-# 30 test requests per intent, and 100 validation and 1,000 test out-of-scope requests. Its 100
-# out-of-scope training requests are not used, so that no model sees out-of-scope data in training.
-CLINC_COUNTS = {"intents": 150, "train": 15_000, "val": 3_000, "test": 4_500, "oos_val": 100, "oos_test": 1_000}
+# The sizes Larson and others published for the full version: 150 intents, with this many
+# requests of each per split, and this many out-of-scope requests per split. The 100 out-of-scope
+# training requests are not used, so that no model sees out-of-scope data in training.
+CLINC_INTENTS = 150
+CLINC_PER_INTENT = {"train": 100, "val": 20, "test": 30}
+CLINC_OUT_OF_SCOPE = {"val": 100, "test": 1_000}
 
-# The validation split is halved, 10 requests per intent each, so that settings are fitted on one
-# half and the threshold for stopping early is certified on the other. This seed fixes the halves.
+# The validation split is halved, 10 requests per intent each: settings are fitted on one half and
+# the threshold for early exits is checked on the other. This seed fixes which half each request is in.
 HALVES_SEED = 0

@@ -1,8 +1,9 @@
 import json
+import random
 
 import pytest
 
-from src.data import OOS_LABEL, Dataset, Split, check_counts, halves, load, normalise, repeats
+from src.data import OOS_LABEL, Dataset, Split, check_counts, halves, load, mean_words, normalise, repeats
 
 
 def write(tmp_path, **splits):
@@ -58,7 +59,7 @@ def test_the_published_sizes_pass_the_check():
 
 
 def test_a_copy_with_other_sizes_is_refused(sample_path):
-    with pytest.raises(ValueError, match="differ from the published"):
+    with pytest.raises(ValueError, match="150"):
         check_counts(load(sample_path))
 
 
@@ -71,6 +72,13 @@ def test_an_intent_with_the_wrong_number_of_requests_is_refused():
         check_counts(moved)
 
 
+def test_a_missing_out_of_scope_request_is_refused():
+    data = published_sizes()
+    short = Dataset(data.intents, data.train, data.val, Split(data.test.texts[:-1], data.test.labels[:-1]))
+    with pytest.raises(ValueError, match="999 out-of-scope"):
+        check_counts(short)
+
+
 def test_the_halves_share_every_label_evenly_and_never_overlap():
     labels = [0] * 20 + [1] * 20 + [OOS_LABEL] * 7
     first, second = halves(labels, seed=0)
@@ -81,10 +89,35 @@ def test_the_halves_share_every_label_evenly_and_never_overlap():
     assert halves(labels, seed=1) != (first, second)
 
 
+def test_the_halves_do_not_rely_on_pythons_shuffle(monkeypatch):
+    expected = halves([0] * 10 + [1] * 10, seed=0)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("halves must not use the random module")
+
+    monkeypatch.setattr(random, "shuffle", refuse)
+    monkeypatch.setattr(random.Random, "shuffle", refuse)
+    assert halves([0] * 10 + [1] * 10, seed=0) == expected
+
+
 def test_normalising_ignores_case_punctuation_and_spacing():
     assert normalise("  What's the   weather, today? ") == normalise("whats the weather today")
     assert normalise("send £50 to sam") != normalise("send £60 to sam")
 
 
-def test_repeated_wording_is_counted_across_splits(sample_path):
-    assert list(repeats(load(sample_path)).values()) == [0, 1, 0, 0]
+def test_repeated_wording_is_counted_by_split_with_conflicting_labels():
+    train = Split(("check my balance", "play jazz", "hello there"), (0, 1, 2))
+    val = Split(("Check my balance!", "hello there", "what is life"), (0, 1, OOS_LABEL))
+    test = Split(("play jazz", "hello there", "Check my balance", "play jazz"), (1, 2, 0, OOS_LABEL))
+    found = repeats(Dataset(("balance", "music", "greeting"), train, val, test))
+    assert found == {
+        "in-scope validation requests like a training request": {"requests": 2, "with another label": 1},
+        "in-scope test requests like a training request": {"requests": 3, "with another label": 0},
+        "in-scope test requests like a validation request": {"requests": 2, "with another label": 1},
+        "out-of-scope test requests like a training request": {"requests": 1, "with another label": 1},
+    }
+
+
+def test_the_average_length_counts_words_over_every_split():
+    data = Dataset(("a",), Split(("one two", "three"), (0, 0)), Split(("four five six",), (0,)), Split(("seven",), (OOS_LABEL,)))
+    assert mean_words(data) == 7 / 4

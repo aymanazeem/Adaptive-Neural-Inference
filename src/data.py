@@ -5,8 +5,8 @@ Paris", each labelled with one of 150 intents (the job the user wants done). It 
 that match none of them, which a deployed assistant should decline. These are out-of-scope.
 """
 
+import hashlib
 import json
-import random
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -59,7 +59,7 @@ def load(path: Path) -> Dataset:
         texts, labels = [], []
         for text, intent in in_scope_rows:
             if intent not in index:
-                raise ValueError(f"'{intent}' appears outside the training split only")
+                raise ValueError(f"'{intent}' appears only outside the training split")
             texts.append(text)
             labels.append(index[intent])
         for text, intent in oos_rows:
@@ -79,32 +79,28 @@ def load(path: Path) -> Dataset:
 
 def check_counts(dataset: Dataset) -> None:
     """Refuse a copy whose sizes differ from the ones Larson and others published."""
-    expected = config.CLINC_COUNTS
-    found = {
-        "intents": len(dataset.intents),
-        "train": len(dataset.train),
-        "val": len(dataset.val.in_scope),
-        "test": len(dataset.test.in_scope),
-        "oos_val": len(dataset.val.out_of_scope),
-        "oos_test": len(dataset.test.out_of_scope),
-    }
-    if found != expected:
-        raise ValueError(f"CLINC150 counts {found} differ from the published {expected}")
-    for name, split, per_intent in (("train", dataset.train, 100), ("val", dataset.val, 20), ("test", dataset.test, 30)):
+    if len(dataset.intents) != config.CLINC_INTENTS:
+        raise ValueError(f"CLINC150 has {len(dataset.intents)} intents, not the published {config.CLINC_INTENTS}")
+    for name, split in (("train", dataset.train), ("val", dataset.val), ("test", dataset.test)):
+        per_intent = config.CLINC_PER_INTENT[name]
         counts = Counter(label for label in split.labels if label != OOS_LABEL)
-        uneven = sorted(dataset.intents[label] for label, count in counts.items() if count != per_intent)
+        uneven = sorted(intent for label, intent in enumerate(dataset.intents) if counts[label] != per_intent)
         if uneven:
-            raise ValueError(f"these intents do not have {per_intent} {name} requests each: {uneven}")
+            raise ValueError(f"these intents do not have {per_intent} {name} requests each: {uneven[:10]}")
+        out_of_scope = len(split.out_of_scope)
+        if out_of_scope != config.CLINC_OUT_OF_SCOPE.get(name, 0):
+            raise ValueError(f"the {name} split has {out_of_scope} out-of-scope requests, not {config.CLINC_OUT_OF_SCOPE.get(name, 0)}")
 
 
 def halves(labels, seed: int) -> tuple[list[int], list[int]]:
-    """Split row positions into two halves with the same number of rows of each label, chosen at
-    random with `seed`. For an odd count the second half gets the extra row."""
-    rng = random.Random(seed)
+    """Split row positions into two halves with the same number of rows of each label. Rows are
+    ordered by a hash of the seed and their position, so the halves are the same on every
+    Python version; Python's own shuffle doesn't promise that. For an odd count the second half
+    gets the extra row."""
     first, second = [], []
     for label in sorted(set(labels)):
         rows = [i for i, value in enumerate(labels) if value == label]
-        rng.shuffle(rows)
+        rows.sort(key=lambda i: hashlib.sha256(f"{seed}:{i}".encode()).hexdigest())
         first += rows[: len(rows) // 2]
         second += rows[len(rows) // 2 :]
     return sorted(first), sorted(second)
@@ -116,34 +112,54 @@ def normalise(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
-def repeats(dataset: Dataset) -> dict[str, int]:
-    """Count requests in one split whose wording, once normalised, also appears in another.
+def repeats(dataset: Dataset) -> dict[str, dict[str, int]]:
+    """Requests in one split whose wording, once normalised, also appears in another, and how many
+    of those carry a different label there.
 
     A test request worded exactly like a training request lets a model score by memory, so these
-    counts show how much of the test set is not new to the model.
-    """
-    train = {normalise(text) for text in dataset.train.texts}
-    val = {normalise(text) for text in dataset.val.texts}
-    test = dataset.test
+    counts show how much of the test set is not new to the model. One with a different intent is a
+    labelling conflict that no model can get right for both."""
+
+    def wordings(split: Split) -> dict[str, set[int]]:
+        seen: dict[str, set[int]] = {}
+        for text, label in zip(split.texts, split.labels):
+            seen.setdefault(normalise(text), set()).add(label)
+        return seen
+
+    def count(split: Split, seen: dict[str, set[int]]) -> dict[str, int]:
+        found = [(normalise(text), label) for text, label in zip(split.texts, split.labels) if normalise(text) in seen]
+        return {"requests": len(found), "with another label": sum(label not in seen[text] for text, label in found)}
+
+    train, val = wordings(dataset.train), wordings(dataset.val.in_scope)
     return {
-        "validation requests also in training": sum(normalise(text) in train for text in dataset.val.texts),
-        "test requests also in training": sum(normalise(text) in train for text in test.texts),
-        "test requests also in validation": sum(normalise(text) in val for text in test.texts),
-        "out-of-scope test requests also in training": sum(normalise(text) in train for text in test.out_of_scope.texts),
+        "in-scope validation requests like a training request": count(dataset.val.in_scope, train),
+        "in-scope test requests like a training request": count(dataset.test.in_scope, train),
+        "in-scope test requests like a validation request": count(dataset.test.in_scope, val),
+        "out-of-scope test requests like a training request": count(dataset.test.out_of_scope, train),
     }
+
+
+def mean_words(dataset: Dataset) -> float:
+    """The average number of words per request, over every request the project uses."""
+    texts = dataset.train.texts + dataset.val.texts + dataset.test.texts
+    return sum(len(text.split()) for text in texts) / len(texts)
 
 
 def main() -> None:
     dataset = load(fetch(config.CLINC_FULL))
     check_counts(dataset)
+    first, second = halves(dataset.val.labels, config.HALVES_SEED)
     print(f"CLINC150, full version, from commit {config.CLINC_COMMIT[:7]} of clinc/oos-eval")
     print(f"  {len(dataset.intents)} intents")
     print(f"  training:   {len(dataset.train):,} requests, all in scope")
     for name, split in (("validation", dataset.val), ("test", dataset.test)):
         print(f"  {name + ':':<11} {len(split.in_scope):,} in scope and {len(split.out_of_scope):,} out of scope")
+    print(f"  validation halves: {len(first):,} and {len(second):,} requests")
+    print(f"  {mean_words(dataset):.1f} words per request on average, over all {len(dataset.train) + len(dataset.val) + len(dataset.test):,}")
     print("Requests worded like one in another split, ignoring case and punctuation:")
-    for name, count in repeats(dataset).items():
-        print(f"  {name}: {count:,}")
+    for name, found in repeats(dataset).items():
+        conflicts = "" if name.startswith("out-of-scope") else f", of which {found['with another label']:,} with another intent"
+        print(f"  {name}: {found['requests']:,}{conflicts}")
 
 
 if __name__ == "__main__":

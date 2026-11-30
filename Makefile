@@ -18,7 +18,7 @@ help:
 install: $(PIP)
 	$(PIP) install -r requirements.txt
 
-# the pinned packages publish installers for Python 3.12 to 3.14
+# the project supports Python 3.12 to 3.14; the checks on GitHub use 3.13
 $(PIP):
 	@$(PYTHON) -c 'import sys; v = sys.version_info[:2]; sys.exit("Python 3.12 to 3.14 is needed, found %s. Try: make install PYTHON=python3.13" % sys.version.split()[0]) if not (3, 12) <= v <= (3, 14) else None'
 	$(PYTHON) -m venv .venv
