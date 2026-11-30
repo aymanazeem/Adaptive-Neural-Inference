@@ -89,15 +89,14 @@ def test_the_halves_share_every_label_evenly_and_never_overlap():
     assert halves(labels, seed=1) != (first, second)
 
 
-def test_the_halves_do_not_rely_on_pythons_shuffle(monkeypatch):
-    expected = halves([0] * 10 + [1] * 10, seed=0)
-
+def test_the_halves_are_pinned_and_do_not_rely_on_pythons_random_module(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("halves must not use the random module")
 
-    monkeypatch.setattr(random, "shuffle", refuse)
-    monkeypatch.setattr(random.Random, "shuffle", refuse)
-    assert halves([0] * 10 + [1] * 10, seed=0) == expected
+    for name in ("shuffle", "sample", "random", "choice"):
+        monkeypatch.setattr(random, name, refuse)
+        monkeypatch.setattr(random.Random, name, refuse)
+    assert halves([0] * 4 + [1] * 4, seed=0) == ([2, 3, 4, 7], [0, 1, 5, 6])
 
 
 def test_normalising_ignores_case_punctuation_and_spacing():
@@ -107,7 +106,7 @@ def test_normalising_ignores_case_punctuation_and_spacing():
 
 def test_repeated_wording_is_counted_by_split_with_conflicting_labels():
     train = Split(("check my balance", "play jazz", "hello there"), (0, 1, 2))
-    val = Split(("Check my balance!", "hello there", "what is life"), (0, 1, OOS_LABEL))
+    val = Split(("Check my balance!", "hello there", "play jazz"), (0, 1, OOS_LABEL))  # the last must not count
     test = Split(("play jazz", "hello there", "Check my balance", "play jazz"), (1, 2, 0, OOS_LABEL))
     found = repeats(Dataset(("balance", "music", "greeting"), train, val, test))
     assert found == {

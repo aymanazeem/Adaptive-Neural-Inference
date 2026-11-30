@@ -18,7 +18,7 @@ I use CLINC150 (Larson and others, 2019), a public set of requests to a virtual 
 | Validation | 3,000 | 100, not used to choose anything | Choosing settings after training, such as when a request may take an early exit and when to decline it |
 | Test | 4,500 | 1,000 | The reported results, and nothing else |
 
-No model sees an out-of-scope request while training, so the test shows how each one treats requests outside everything it was trained on. Ignoring case and punctuation, 26 in-scope test requests (0.6%) repeat the wording of a training request, and 2 of those carry a different intent there. No out-of-scope test request repeats a training request.
+No model sees an out-of-scope request while training, so the test shows how each one treats requests that fit none of the intents it was trained on. Ignoring case and punctuation, 26 in-scope test requests (0.6%) repeat the wording of a training request, and 2 of those carry a different intent there. No out-of-scope test request repeats a training request.
 
 ## Running it
 

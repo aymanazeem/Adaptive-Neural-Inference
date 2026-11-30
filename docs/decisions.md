@@ -8,22 +8,22 @@ This file records the main choices behind the project: what I decided, what I co
 
 **Why.**
 - It tests both halves of the question. Its 150 intents test accuracy, and its 1,200 out-of-scope requests, 1,000 of them in the test split, test what a model does with requests it doesn't support. Larson and others found that none of the other short-request intent datasets they compared offered a way to test this ([section 5 and Table 4](https://aclanthology.org/D19-1131/)).
-- Later work on spotting out-of-scope requests uses it widely, including [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778), [Zhang and others (2022)](https://aclanthology.org/2022.nlp4convai-1.2/) and [Zhou and others (2023)](https://aclanthology.org/2023.acl-long.595/), so my numbers can be set against published ones. Larson and others report BERT, a widely used pretrained language model, at 96.2% in-scope accuracy and 52.3% out-of-scope recall (the share of out-of-scope requests declined) when a probability threshold decides, and at 96.9% and 40.3% when out-of-scope requests are trained as a 151st intent (Table 2).
+- Later work on spotting out-of-scope requests uses it widely, including [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778), [Zhang and others (2022)](https://aclanthology.org/2022.nlp4convai-1.2/) and [Zhou and others (2023)](https://aclanthology.org/2023.acl-long.595/), so my numbers can be set against published ones. Larson and others report results for BERT, a language model pretrained on large amounts of English text and then fine-tuned for the task. It reaches 96.2% in-scope accuracy and 52.3% out-of-scope recall (the share of out-of-scope requests declined) when a request is declined whenever the model's probability for its best intent falls below a threshold, and 96.9% and 40.3% when out-of-scope requests are trained as a 151st intent (Table 2).
 - Its requests are short, 8.3 words on average, which keeps training and timing on a laptop practical.
 - Its licence, CC BY 3.0, allows use with credit.
 
 **Alternatives.**
 - **BANKING77** ([Casanueva and others, 2020](https://aclanthology.org/2020.nlp4convai-1.5/)) has 13,083 requests over 77 finer banking intents that are harder to tell apart, but no out-of-scope requests.
 - **Intents held out of CLINC150 itself**, as in Zhang and others (2022) and Zhou and others (2023). The out-of-scope requests are then close to supported ones, which is harder.
-  - Zhang and others checked 100 of CLINC150's out-of-scope validation requests against the two domains they studied: 4 related to banking and none to credit cards. Larson and others, though, describe the out-of-scope requests as "often similar in topic to in-scope queries" (section 5).
+  - CLINC150 groups its intents into 10 domains, or subject areas, of 15 intents each. Zhang and others checked 100 of its out-of-scope validation requests against the two domains they studied: 4 related to banking and none to credit cards. Larson and others, though, describe the out-of-scope requests as "often similar in topic to in-scope queries" (section 5).
   - Zhou and others' method uses early exits to spot out-of-scope requests on CLINC150, with held-out intents. It is the closest earlier work to this project.
-  - I keep the standard split, so results stay comparable with the wider literature, and list the harder test as future work.
+  - I keep the standard split, so results stay comparable with the wider literature, and list the harder test in [docs/future_work.md](future_work.md).
 - **Out-of-scope requests trained as a 151st intent.** This assumes examples of what users will ask that the assistant doesn't support. With BERT, Larson and others found it declined fewer out-of-scope test requests than a threshold did: 40.3% against 52.3%.
 
 **Evidence.** `make data` checks the file's SHA-256 fingerprint and that every intent has 100 training, 20 validation and 30 test requests. It also counts repeats across splits. Ignoring case and punctuation, 26 of the 4,500 in-scope test requests repeat the wording of a training request, and so do 22 of the 3,000 in-scope validation requests. In each case 2 of the repeats carry a different intent.
 
 **Uncertain.**
-- Larson and others collected the out-of-scope requests in two ways: requests crowd workers wrote for one of the 150 intents that turned out to match none of them, and requests written for topic prompts drawn from Quora, Wikipedia and elsewhere (section 2.2). Zhang and others found pretrained models much less robust to out-of-scope requests close to a supported intent than to CLINC150's own (Table 4), so CLINC150 may flatter out-of-scope detection.
+- Larson and others had crowd workers, people paid online to write requests, produce the out-of-scope requests in two ways: requests written for one of the 150 intents that turned out to match none of them, and requests written for topic prompts drawn from Quora, Wikipedia and elsewhere (section 2.2). Zhang and others found pretrained models much less robust to out-of-scope requests close to a supported intent than to CLINC150's own (Table 4, with 5 or 10 training requests per intent within one domain), so CLINC150 may flatter out-of-scope detection.
 - Some out-of-scope requests are mislabelled. Podolskiy and others found "give me the weather forecast for today" labelled out of scope.
 - Of the 26 repeated test requests, 2 carry a different intent from their training twin. "where did you grow up" is `where_are_you_from` in the test split and `how_old_are_you` in training, so a model that learned the training data well must get it wrong. The other 24 can be answered from memory. Both effects are under 1% of the test set.
 
@@ -52,12 +52,12 @@ This file records the main choices behind the project: what I decided, what I co
 
 ## Pinned downloads
 
-**Decision.** Every download has a fixed address and a SHA-256 fingerprint, a value computed from the file's exact bytes, in `src/config.py`. CLINC150 comes from commit `828f809` of its repository. A download resumes from where it broke off, tries again after a network failure, up to 6 times in a run, and stops at once on a problem with this computer, such as a full disk. The file only takes its real name once its fingerprint matches.
+**Decision.** Every download has a fixed address and a SHA-256 fingerprint, a value computed from the file's exact bytes, in `src/config.py`. CLINC150 comes from commit `828f809` of its repository. A download resumes from where it broke off, tries up to 6 times in a run when the network fails, and stops at once on a problem with this computer, such as a full disk. The file only takes its real name once its fingerprint matches.
 
 **Why.** Every number in the README has to come from a known copy of the data. The check also catches a download that broke part way and a file changed at its source. Resuming matters on a slow or unreliable connection, and stopping at once on a local problem avoids minutes of pointless retries.
 
 **Alternatives.**
-- **The Hugging Face copy of CLINC150** (`clinc/clinc_oos`) has no configuration for the full version, and folds the out-of-scope requests into every split under one intent label. Separating them again would add a step that could go wrong.
+- **The [Hugging Face copy of CLINC150](https://huggingface.co/datasets/clinc/clinc_oos)** (`clinc/clinc_oos`) has configurations only for the small, imbalanced and plus versions, not the full one, and folds the out-of-scope requests into every split under one intent label. Separating them again would add a step that could go wrong.
 - **Committing the data.** CC BY 3.0 would allow it, with credit, but a pinned download gives the same copy without adding someone else's 2.5 MB file to the repository's history.
 
 **Evidence.** Tests check that:

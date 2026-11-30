@@ -81,7 +81,9 @@ def _download(url: str, part: Path, timeout: float, opener) -> None:
         if isinstance(error.reason, ssl.SSLCertVerificationError):
             raise
         raise Interrupted(str(error.reason)) from error
-    except (TimeoutError, ConnectionError, http.client.HTTPException) as error:
+    except (OSError, http.client.HTTPException) as error:  # only network calls are inside this try
+        if isinstance(error, ssl.SSLCertVerificationError):
+            raise
         raise Interrupted(str(error) or type(error).__name__) from error
     with response:
         if have and response.status != 206:
@@ -92,7 +94,7 @@ def _download(url: str, part: Path, timeout: float, opener) -> None:
             while True:
                 try:
                     block = response.read(CHUNK)
-                except (TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError) as error:
+                except (OSError, http.client.HTTPException) as error:  # the read alone; writing errors stop at once
                     raise Interrupted(str(error) or type(error).__name__) from error
                 if not block:
                     break
@@ -100,7 +102,7 @@ def _download(url: str, part: Path, timeout: float, opener) -> None:
                 written += len(block)
     # A server that closes the connection early can end the stream cleanly, without an error.
     if expected is not None and written < int(expected):
-        raise Interrupted(f"the connection closed after {written:,} of {int(expected):,} bytes")
+        raise Interrupted(f"the connection closed after {have + written:,} of {have + int(expected):,} bytes")
 
 
 def main() -> None:

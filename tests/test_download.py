@@ -1,5 +1,7 @@
 import hashlib
+import http.client
 import io
+import socket
 import ssl
 import urllib.error
 
@@ -48,6 +50,8 @@ class Response:
             if self.sent >= after:
                 if how == "reset":
                     raise ConnectionResetError("connection reset")
+                if how == "timeout":
+                    raise TimeoutError("timed out")
                 return b""  # the server closed the connection cleanly, before the end
             size = min(size, after - self.sent)
         block = self.body.read(size)
@@ -110,6 +114,35 @@ def test_a_connection_closed_early_without_an_error_also_resumes(tmp_path):
     path = fetch(item(tmp_path), opener=server, **QUIET)
     assert path.read_bytes() == PAYLOAD
     assert server.ranges == [None, "bytes=2500-"]
+
+
+def test_a_read_that_times_out_resumes(tmp_path):
+    server = Server(drops=[("timeout", 700)])
+    assert fetch(item(tmp_path), opener=server, **QUIET).read_bytes() == PAYLOAD
+    assert server.ranges == [None, "bytes=700-"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError(ConnectionRefusedError("connection refused")),
+        urllib.error.URLError(socket.gaierror("name or service not known")),
+        http.client.RemoteDisconnected("remote end closed connection"),
+        TimeoutError("timed out"),
+        OSError(50, "Network is down"),
+    ],
+)
+def test_a_connection_that_fails_to_open_is_tried_again(tmp_path, error):
+    server = Server(errors=[error])
+    assert fetch(item(tmp_path), opener=server, **QUIET).read_bytes() == PAYLOAD
+    assert len(server.ranges) == 2
+
+
+def test_the_report_counts_every_byte_received_when_resuming(tmp_path):
+    server = Server(drops=[("reset", 1000), ("close", 3000)])
+    lines = []
+    fetch(item(tmp_path), opener=server, sleep=lambda s: None, report=lines.append)
+    assert any(f"closed after 4,000 of {len(PAYLOAD):,} bytes" in line for line in lines)
 
 
 def test_a_server_that_ignores_the_range_restarts_the_file_cleanly(tmp_path):
