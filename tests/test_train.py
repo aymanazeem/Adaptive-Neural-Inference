@@ -128,10 +128,10 @@ def test_exits_added_to_the_full_model_start_from_its_trained_weights(tmp_path, 
         build(heads, ["a", "b", "other"], 0, tiny_bert[1], TINY)
 
 
-def test_the_full_model_trains_before_the_two_stage_model_and_retraining_it_makes_that_stale(sample_path, tokenizer_path, tmp_path, monkeypatch):
+def test_the_full_model_trains_first_with_its_own_settings_and_retraining_it_makes_the_two_stage_model_stale(sample_path, tokenizer_path, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHECKPOINTS_DIR", tmp_path)
     monkeypatch.setattr(config, "FINE_TUNE", Training(1e-3, 0.1, 32, 1, 0.01, 1.0))
-    monkeypatch.setattr(config, "HEADS", Training(1e-3, 0.1, 32, 1, 0.01, 1.0))
+    monkeypatch.setattr(config, "HEADS", Training(1e-3, 0.1, 32, 2, 0.01, 1.0))
     data, tokenizer = load(sample_path), load_tokenizer(tokenizer_path, 64)
     shape = twelve_layers()
     _, weights = save_tiny_bert(tmp_path, shape)
@@ -139,6 +139,8 @@ def test_the_full_model_trains_before_the_two_stage_model_and_retraining_it_make
     run(["two_stage", "full"], [0], data, tokenizer, weights, shape, CPU, report=lines.append)
     started = [line for line in lines if line.startswith(("full,", "two_stage,"))]
     assert started[0].startswith("full, seed 0:") and started[1].startswith("two_stage, seed 0:")
+    epochs = [line.split(":")[0].strip() for line in lines if line.strip().startswith("epoch")]
+    assert epochs == ["epoch 1", "epoch 1", "epoch 2"]  # one epoch of fine-tuning, then two for the added exits
     lines.clear()
     run(["full", "two_stage"], [0], data, tokenizer, weights, shape, CPU, report=lines.append)
     assert "full, seed 0: already trained" in lines and "two_stage, seed 0: already trained" in lines

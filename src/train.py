@@ -40,7 +40,8 @@ def per_exit_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
 
 
 def optimiser(named_parameters, settings: Training, steps: int):
-    """AdamW with a linear warm-up and decay. As in BERT, biases and LayerNorm weights get no weight decay."""
+    """AdamW with a linear warm-up and decay. As in BERT's training code (optimization.py), biases and
+    LayerNorm weights get no weight decay."""
     trainable = [(name, p) for name, p in named_parameters if p.requires_grad]
     plain = [p for name, p in trainable if name.endswith("bias") or "norm" in name]
     decayed = [p for name, p in trainable if not (name.endswith("bias") or "norm" in name)]

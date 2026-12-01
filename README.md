@@ -75,6 +75,10 @@ Larson, S., Mahendran, A., Peper, J. J., Clarke, C., Lee, A., Hill, P., Kummerfe
 
 Devlin, J., Chang, M.-W., Lee, K. and Toutanova, K. (2019), "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", NAACL-HLT 2019, [aclanthology.org/N19-1423](https://aclanthology.org/N19-1423/).
 
+Xin, J., Tang, R., Lee, J., Yu, Y. and Lin, J. (2020), "DeeBERT: Dynamic Early Exiting for Accelerating BERT Inference", ACL 2020, [aclanthology.org/2020.acl-main.204](https://aclanthology.org/2020.acl-main.204/).
+
+Zhou, W., Xu, C., Ge, T., McAuley, J., Xu, K. and Wei, F. (2020), "BERT Loses Patience: Fast and Robust Inference with Early Exit", NeurIPS 2020, [arxiv.org/abs/2006.04152](https://arxiv.org/abs/2006.04152).
+
 Built with PyTorch 2.15, and Hugging Face's tokenizers and safetensors libraries for the tokeniser and the weights file. Hugging Face's transformers library is used only by the tests, as the reference my network is checked against. `requirements.txt` pins every version.
 
 The test file `data/fixtures/clinc_sample.json` follows CLINC150's format, but its requests are my own, and none matches a request in CLINC150.

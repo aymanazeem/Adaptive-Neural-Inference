@@ -153,7 +153,7 @@ Every model keeps its weights from the last epoch. The seed fixes the starting w
 
 **Why.**
 - Joint and two-stage training are the two standard ways to train exits. The two-stage model's last exit is exactly the full model, so any difference in its answers comes from stopping early; the joint model's exits shape the shared layers too, which may help the early exits or harm the last one.
-- Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 over the table's GLUE tasks, against 72.3 for DeeBERT and 75.9 for PABEE, all running about a third of BERT's layers. GLUE is a standard set of English text tasks, and the scores are on its test sets.
+- Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 over six tasks from GLUE, a standard set of English text tasks, against 72.3 for DeeBERT and 75.9 for PABEE, all running about a third of BERT's layers. The scores are on the tasks' test sets.
 - Five seeds show how much a result moves by chance. Training on Apple's GPU is not exactly repeatable even with a fixed seed, so the spread covers that too.
 - Computing the frozen layers' vectors once means the second stage runs the network over the training requests a single time, instead of once per epoch, and never works out gradients for it.
 
@@ -169,14 +169,15 @@ Every model keeps its weights from the last epoch. The seed fixes the starting w
 - fine-tuning a small model on the sample takes it from chance to over 90% right;
 - building and fine-tuning a model on the CPU is exactly repeatable from the seed alone, and changes with another seed;
 - training the added exits leaves every frozen weight untouched, starts them from the full model's trained weights, and takes them from chance to over 60% right on a small random network;
+- the full model trains before the two-stage model, and each stage uses its own settings;
 - a two-stage model is built only on the full model of the same seed and intents, is refused if that model is missing, and is trained again when it changes;
 - a saved model gives the same answers after loading.
 
 `make smoke` runs the whole pipeline at toy scale on the CPU, and the tests run it too. It checks that every model trains and saves its outputs, that a second run redoes nothing, and that the two-stage model's last exit gives exactly the full model's answers.
 
 **Uncertain.**
-- Larson and others' settings were tuned for BERT-large, not BERT-base.
-- The second stage's settings are an assumption. FastBERT trained exits on a frozen network for 5 epochs at 2e-4 ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/), section 4.3), but its exits learned by imitating the last exit, not from the labels, and I haven't tried other settings. In the training run the added exits' loss was still falling in the fifth epoch, so they may be under-trained, which would make the two-stage model's early exits look worse than they could be.
+- Larson and others used their settings with BERT-large, not BERT-base, and I found nothing saying how they chose them. They may not suit BERT-base.
+- The second stage's settings are an assumption. FastBERT gives only a learning rate of 2e-4 and 5 epochs for exits on a frozen network ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/), section 4.3), and its exits learned by imitating the last exit, not from the labels. The warm-up, decay, batch size and clipping copy the fine-tuning settings, and I haven't tried others. In the training run the added exits' loss was still falling in the fifth epoch, so they may be under-trained, which would make the two-stage model's early exits look worse than they could be.
 - [Uppaal and others (2023)](https://aclanthology.org/2023.acl-long.717/) found that distance-based out-of-scope detection weakens as fine-tuning goes on, so a fixed 5 epochs may not be best for that.
 
 ## Saving what each exit says
@@ -185,8 +186,8 @@ Every model keeps its weights from the last epoch. The seed fixes the starting w
 
 **Why.**
 - Saving every exit's output lets the evaluation try any exit rule offline, without running the models again.
-- In Podolskiy and others' tests on CLINC150, the Mahalanobis distance spotted out-of-scope requests better than the model's own confidence for both networks they tried with each. Averaged over 10 runs, its AUROC was 95.2% against 94.1% for a convolutional network, and 98.4% against 97.1% for RoBERTa. With BERT-base, for which they report no confidence result, it reached 97.3% (Table 2).
-- Fitting it on training requests only keeps out-of-scope data out of every setting. Lee and others also nudged each input before scoring it and combined the distances from several layers, tuning both on out-of-distribution examples or, in one variant, on adversarial examples: inputs altered slightly to fool the model. I use the plain distance at each exit, as Podolskiy and others did.
+- In Podolskiy and others' tests on CLINC150, the Mahalanobis distance had a higher AUROC than the model's own confidence for both networks they tried with each. Averaged over 10 runs, it was 95.2% against 94.1% for a convolutional network, and 98.4% against 97.1% for RoBERTa. By another measure in their Table 2, AUPR, which tracks how precise its alarms are across thresholds, it did better for RoBERTa (94.5% against 91.2%) but worse for the convolutional network (76.2% against 80.8%). With BERT-base, for which they report no confidence result, its AUROC was 97.3%.
+- Fitting it on training requests only keeps out-of-scope data out of every setting. Lee and others also nudged each input before scoring it and combined the distances from several layers, tuning both on out-of-distribution examples or, in one variant, on adversarial examples: inputs altered slightly to fool the model. I use the plain distance at each exit, which has nothing to tune, as Podolskiy and others did.
 - Scaling the ridge by each dimension's own variance keeps the distance independent of each dimension's units, as the distance itself is.
 
 **Alternatives.**
