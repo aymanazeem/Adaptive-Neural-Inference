@@ -1,7 +1,49 @@
 # exact pins for every package the code imports and for their own dependencies, tested on Python 3.13.
-# tests
+# On Linux, `make install` installs PyTorch's CPU-only build first, as the checks on GitHub do.
+
+# the network, tokenisation, weights and counts
+torch==2.15.0
+tokenizers==0.23.3
+safetensors==0.8.0
+numpy==2.5.5
+
+# tests; transformers is the reference the encoder is checked against, and only the tests import it
 pytest==9.2.0
+transformers==5.24.1
+
+# dependencies of the packages above
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+filelock==4.3.2
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.17.0
+httpx2==2.17.0
+huggingface_hub==2.5.0
+idna==3.20
 iniconfig==2.3.1
+Jinja2==3.1.6
+markdown-it-py==4.3.0
+MarkupSafe==3.0.4
+mdurl==0.1.2
+mpmath==1.3.0
+networkx==3.7
 packaging==26.4
 pluggy==1.7.0
+pydantic==2.14.4
+pydantic_core==2.50.5
 Pygments==2.21.0
+PyYAML==6.0.4
+regex==2026.11.30
+rich==15.0.0
+setuptools==84.2.1
+shellingham==1.5.4
+sympy==1.14.0
+tqdm==4.70.1
+truststore==0.10.5
+typer==0.29.3
+typing_extensions==4.16.0
+typing-inspection==0.4.5

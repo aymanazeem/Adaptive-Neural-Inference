@@ -11,11 +11,16 @@ PIP := ./.venv/bin/pip
 help:
 	@echo "Targets, in the order a fresh clone runs them:"
 	@echo "  install   create ./.venv if missing and install the pinned packages (PYTHON=... picks Python 3.12 to 3.14)"
-	@echo "  data      download CLINC150 at a pinned commit and check its fingerprint and sizes"
+	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data and the network"
 	@echo "  test      run the test suite"
 	@echo "  clean     remove __pycache__"
 
+# On Linux, PyTorch's CPU-only build goes in first: the default Linux build brings gigabytes of GPU
+# libraries this project never uses. On an Apple Silicon Mac the standard build is the right one.
 install: $(PIP)
+ifeq ($(shell uname -s),Linux)
+	$(PIP) install --no-deps --index-url https://download.pytorch.org/whl/cpu "$$(grep '^torch==' requirements.txt)"
+endif
 	$(PIP) install -r requirements.txt
 
 # the project supports Python 3.12 to 3.14; the checks on GitHub use 3.13
@@ -26,6 +31,8 @@ $(PIP):
 data:
 	$(PY) -m src.download
 	$(PY) -m src.data
+	$(PY) -m src.tokens
+	$(PY) -m src.flops
 
 test:
 	$(PY) -m pytest -q

@@ -33,8 +33,6 @@ CLINC_FULL = Download(
     sha256="36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0",
 )
 
-DOWNLOADS = (CLINC_FULL,)
-
 # The label the dataset gives to requests outside its 150 supported intents.
 OOS_INTENT = "oos"
 
@@ -48,3 +46,37 @@ CLINC_OUT_OF_SCOPE = {"val": 100, "test": 1_000}
 # The validation split is halved, 10 requests per intent each: settings are fitted on one half and
 # the threshold for early exits is checked on the other. This seed fixes which half each request is in.
 HALVES_SEED = 0
+
+# BERT-base, uncased (Devlin and others, 2019), Apache 2.0, pinned to one revision of its Hugging
+# Face repository. The weights file's fingerprint is the one Hugging Face publishes for it.
+BERT_REPO = "google-bert/bert-base-uncased"
+BERT_REVISION = "86b5e0934494bd15c9632b12f734a8a67f723594"
+BERT_DIR = RAW_DIR / "models" / "bert-base-uncased"
+BERT_FILES = {
+    name: Download(url=f"https://huggingface.co/{BERT_REPO}/resolve/{BERT_REVISION}/{name}", path=BERT_DIR / name, sha256=sha256)
+    for name, sha256 in (
+        ("config.json", "7160e1553ad2ca51d8c1cb066be533db31826e12d173824c1bb0cb1a4f187d20"),
+        ("tokenizer.json", "ce64fce797c24f68df90b40a3f74f579b336a493db14bd583fd520ea0d8c9a98"),
+        ("model.safetensors", "68d45e234eb4a928074dfd868cead0219ab85354cc53d20e772753c6bb9169d3"),
+    )
+}
+
+# BERT-base's shape, its dropout rate and the spread of starting values for new weights, as its
+# config.json publishes them; a test checks them against the downloaded file.
+BERT_SHAPE = {
+    "vocab_size": 30_522,
+    "hidden": 768,
+    "layers": 12,
+    "heads": 12,
+    "intermediate": 3_072,
+    "max_positions": 512,
+    "type_vocab": 2,
+    "eps": 1e-12,
+    "dropout": 0.1,
+    "init_std": 0.02,
+}
+
+DOWNLOADS = (CLINC_FULL, *BERT_FILES.values())
+
+# Longer requests are cut to this many word pieces. CLINC150's longest needs far fewer.
+MAX_PIECES = 64
