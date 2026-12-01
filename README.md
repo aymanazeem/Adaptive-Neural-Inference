@@ -28,7 +28,7 @@ BERT first splits a request into word pieces from a fixed vocabulary: common wor
 
 I wrote the 12 layers out in PyTorch myself, rather than calling a library's version, so that the network can run one layer at a time and stop after any of them. Loaded with Google's published weights, my version gives the same output as Hugging Face's reference implementation of BERT to within 0.00005 at every layer, on the requests the tests try.
 
-An exit is a small classifier that reads the vector of the first piece after one layer and gives each of the 150 intents a score. It starts from a layer BERT learned in pretraining, by judging whether one sentence follows another. I count computation in FLOPs, floating-point operations: each multiplication and each addition counts as one, counting the matrix products, which are almost all of the arithmetic. For a request of average length, a layer takes 156 million FLOPs and an exit 1.4 million, 0.9% as much. The same code builds the three kinds of model I compare:
+An exit is a small classifier that reads the vector of the first piece after one layer and gives each of the 150 intents a score. It starts from a layer BERT learned in pretraining, by judging whether one sentence follows another. I count computation in FLOPs, floating-point operations. I count the matrix products, which are almost all of the arithmetic, and each multiplication and each addition in them counts as one. For a request of average length, a layer takes 156 million FLOPs and an exit 1.4 million, 0.9% as much. The same code builds the three kinds of model I compare:
 
 - **the full model**: all 12 layers, with one exit after the last;
 - **multi-exit models**: an exit after every layer, so a request can stop after any of them;
