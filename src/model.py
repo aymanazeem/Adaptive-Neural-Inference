@@ -12,19 +12,21 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from src import config as settings
 from src.encoder import Encoder, EncoderConfig, pretrained_state
 
 
 class Exit(nn.Module):
-    """BERT's pooler (a dense layer with tanh, which BERT learned for whole-sentence tasks),
-    then dropout and a linear layer that gives one score, a logit, per intent."""
+    """BERT's pooler (a dense layer with tanh, which BERT learned in pretraining by judging whether
+    one sentence follows another), then dropout and a linear layer that gives one score, a logit,
+    per intent."""
 
     def __init__(self, hidden: int, classes: int, dropout: float):
         super().__init__()
         self.pool = nn.Linear(hidden, hidden)
         self.dropout = nn.Dropout(dropout)
         self.out = nn.Linear(hidden, classes)
-        nn.init.normal_(self.out.weight, std=0.02)  # BERT's initialisation for new layers
+        nn.init.normal_(self.out.weight, std=settings.BERT_SHAPE["init_std"])  # as BERT starts new layers
         nn.init.zeros_(self.out.bias)
 
     def forward(self, cls: torch.Tensor) -> torch.Tensor:
@@ -61,6 +63,10 @@ class MultiExitModel(nn.Module):
         answer there; the last exit always answers. Returns the logits given and the number of
         layers run. A single request has no padding, so no mask is needed.
         """
+        if ids.shape[0] != 1:
+            raise ValueError(f"run_until takes one request at a time, not {ids.shape[0]}: a batch would need a padding mask")
+        if self.training:
+            raise ValueError("run_until is for answering requests: call model.eval() first, so that dropout is off")
         hidden = self.encoder.embeddings(ids)
         position = 0
         for depth, layer in enumerate(self.encoder.layers, start=1):
@@ -77,6 +83,8 @@ class MultiExitModel(nn.Module):
 def from_pretrained(path: Path, classes: int, exits: tuple[int, ...], config: EncoderConfig = EncoderConfig()) -> MultiExitModel:
     """Build a model on BERT's published weights, keeping layers up to the last exit. Every exit
     starts from BERT's pooler; only the final linear layers start from scratch."""
+    if not exits:
+        raise ValueError("a model needs at least one exit")
     model = MultiExitModel(replace(config, layers=exits[-1]), classes, exits)
     state, pooler = pretrained_state(path, exits[-1])
     model.encoder.load_state_dict(state)

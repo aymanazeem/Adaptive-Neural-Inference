@@ -61,6 +61,21 @@ BERT_FILES = {
     )
 }
 
+# BERT-base's shape, its dropout rate and the spread of starting values for new weights, as its
+# config.json publishes them; a test checks them against the downloaded file.
+BERT_SHAPE = {
+    "vocab_size": 30_522,
+    "hidden": 768,
+    "layers": 12,
+    "heads": 12,
+    "intermediate": 3_072,
+    "max_positions": 512,
+    "type_vocab": 2,
+    "eps": 1e-12,
+    "dropout": 0.1,
+    "init_std": 0.02,
+}
+
 DOWNLOADS = (CLINC_FULL, *BERT_FILES.values())
 
 # Longer requests are cut to this many word pieces. CLINC150's longest needs far fewer.

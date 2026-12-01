@@ -1,8 +1,8 @@
 """Turn requests into BERT's word pieces and pad them into batches.
 
 BERT reads text as word pieces from a fixed vocabulary of 30,522: common words stay whole and rarer
-ones split into parts, such as "umbrella" into "um", "##bre" and "##lla". Every request starts with
-the special piece [CLS], whose vector the classifiers read, and ends with [SEP].
+ones split into parts, such as "itinerary" into "it", "##iner" and "##ary". Every request starts
+with the special piece [CLS], whose vector the classifiers read, and ends with [SEP].
 """
 
 from pathlib import Path
@@ -27,6 +27,8 @@ def pieces(tokenizer: Tokenizer, texts) -> list[list[int]]:
 
 def pad(rows: list[list[int]]) -> tuple[torch.Tensor, torch.Tensor]:
     """Pad id lists to the longest, returning the ids and a mask that is True on real pieces."""
+    if not rows:
+        raise ValueError("there are no requests to pad")
     width = max(len(row) for row in rows)
     ids = torch.full((len(rows), width), PAD_ID, dtype=torch.long)
     for i, row in enumerate(rows):
@@ -45,7 +47,8 @@ def main() -> None:
     from src.download import fetch
 
     data = load(fetch(config.CLINC_FULL))
-    uncut = load_tokenizer(fetch(config.BERT_FILES["tokenizer.json"]), max_length=512)
+    uncut = Tokenizer.from_file(str(fetch(config.BERT_FILES["tokenizer.json"])))
+    uncut.no_truncation()
     counts = [len(row) for row in pieces(uncut, data.train.texts + data.val.texts + data.test.texts)]
     print(f"BERT's tokeniser: requests average {sum(counts) / len(counts):.1f} word pieces, counting [CLS] and [SEP].")
     print(f"  The longest has {max(counts)}; {sum(c > config.MAX_PIECES for c in counts)} exceed the limit of {config.MAX_PIECES}.")

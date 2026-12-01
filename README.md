@@ -22,13 +22,13 @@ No model sees an out-of-scope request while training, so the test shows how each
 
 ## The network
 
-The network is BERT-base (Devlin and others, 2019), a language model that Google pretrained on large amounts of English text and published, with 109 million weights, the numbers a network learns. I fine-tune it, adjusting those weights to classify CLINC150's intents.
+The network is BERT-base (Devlin and others, 2019), a language model that Google pretrained on large amounts of English text and published, with 109 million weights, the numbers a network learns. Training will fine-tune it, adjusting those weights to classify CLINC150's intents.
 
 BERT first splits a request into word pieces from a fixed vocabulary: common words stay whole and rarer ones split into parts. CLINC150's requests average 11.0 word pieces, counting the markers BERT adds at the start and end, and the longest has 33. Each piece becomes a vector of 768 numbers, and 12 layers refine all of them in turn. In each layer, every piece takes in information from every other piece (self-attention), then each is transformed on its own.
 
 I wrote the 12 layers out in PyTorch myself, rather than calling a library's version, so that the network can run one layer at a time and stop after any of them. Loaded with Google's published weights, my version gives the same output as Hugging Face's reference implementation of BERT to within 0.00005 at every layer, on the requests the tests try.
 
-An exit is a small classifier that reads the vector of the first piece after one layer and gives each of the 150 intents a score. It starts from a layer BERT learned for whole-sentence tasks. One exit costs 705,024 multiply-adds, under 1% of a layer's 78 million for a request of average length. The same code builds the three kinds of model I compare:
+An exit is a small classifier that reads the vector of the first piece after one layer and gives each of the 150 intents a score. It starts from a layer BERT learned in pretraining, by judging whether one sentence follows another. I count computation in FLOPs, floating-point operations: each multiplication and each addition counts as one. For a request of average length, a layer takes 156 million FLOPs and an exit 1.4 million, 0.9% as much. The same code builds the three kinds of model I compare:
 
 - **the full model**: all 12 layers, with one exit after the last;
 - **multi-exit models**: an exit after every layer, so a request can stop after any of them;
@@ -36,11 +36,11 @@ An exit is a small classifier that reads the vector of the first piece after one
 
 ## Running it
 
-You need `make` and Python 3.12, 3.13 or 3.14, the versions the project supports. The automatic checks on GitHub use Python 3.13. On Linux, install PyTorch's CPU-only build first, with the command at the top of `requirements.txt`; on a Mac, `make install` gets the right one.
+You need `make` and Python 3.12, 3.13 or 3.14, the versions the project supports. The automatic checks on GitHub use Python 3.13. On an Apple Silicon Mac, `make install` installs PyTorch's standard build, which can use Apple's GPU; on Linux, its CPU-only build.
 
 ```
 make install PYTHON=python3.13   # creates .venv and installs the pinned packages
-make data                        # downloads CLINC150 and BERT (440 MB), and checks them
+make data                        # downloads CLINC150 and BERT (440 MB), checks them, and prints the figures above
 make test                        # runs the tests, which need no downloads
 ```
 

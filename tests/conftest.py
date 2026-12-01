@@ -34,8 +34,25 @@ def tokenizer_path(tmp_path, sample_path):
     return path
 
 
-# Its vocabulary has room for the sample tokeniser's 136 pieces.
-TINY = EncoderConfig(vocab_size=160, hidden=32, layers=3, heads=4, intermediate=37, max_positions=40, dropout=0.0)
+# Its vocabulary has room for the sample tokeniser's 136 pieces. Its dropout is real, so that a
+# model that left dropout on when answering would disagree with the reference.
+TINY = EncoderConfig(vocab_size=160, hidden=32, layers=3, heads=4, intermediate=37, max_positions=40, dropout=0.1)
+
+
+def reference_config(**extra):
+    from transformers import BertConfig
+
+    return BertConfig(
+        vocab_size=TINY.vocab_size,
+        hidden_size=TINY.hidden,
+        num_hidden_layers=TINY.layers,
+        num_attention_heads=TINY.heads,
+        intermediate_size=TINY.intermediate,
+        max_position_embeddings=TINY.max_positions,
+        hidden_dropout_prob=TINY.dropout,
+        attention_probs_dropout_prob=TINY.dropout,
+        **extra,
+    )
 
 
 @pytest.fixture
@@ -43,20 +60,10 @@ def tiny_bert(tmp_path):
     """A small, randomly initialised BERT from Hugging Face's reference implementation, saved the way
     BERT's checkpoint is: every name prefixed with 'bert.'. All weights are perturbed, so a wrongly
     mapped LayerNorm or a swapped query and key would change the outputs."""
-    from transformers import BertConfig, BertModel
+    from transformers import BertModel
 
-    reference_config = BertConfig(
-        vocab_size=TINY.vocab_size,
-        hidden_size=TINY.hidden,
-        num_hidden_layers=TINY.layers,
-        num_attention_heads=TINY.heads,
-        intermediate_size=TINY.intermediate,
-        max_position_embeddings=TINY.max_positions,
-        hidden_dropout_prob=0.0,
-        attention_probs_dropout_prob=0.0,
-    )
     torch.manual_seed(0)
-    reference = BertModel(reference_config).eval()
+    reference = BertModel(reference_config()).eval()
     with torch.no_grad():
         for parameter in reference.parameters():
             parameter.add_(0.1 * torch.randn_like(parameter))

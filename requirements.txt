@@ -1,6 +1,5 @@
 # exact pins for every package the code imports and for their own dependencies, tested on Python 3.13.
-# On Linux, install PyTorch's CPU-only build first, as the checks on GitHub do:
-#   pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+# On Linux, `make install` installs PyTorch's CPU-only build first, as the checks on GitHub do.
 
 # the network, tokenisation and weights
 torch==2.15.0

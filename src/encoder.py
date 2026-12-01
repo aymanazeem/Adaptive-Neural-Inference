@@ -14,20 +14,25 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 from torch import nn
 
+from src import config as settings
+from src.tokens import PAD_ID
+
+BERT = settings.BERT_SHAPE
+
 
 @dataclass(frozen=True)
 class EncoderConfig:
-    """The shape of the network. The defaults are BERT-base's."""
+    """The shape of the network. The defaults are BERT-base's, from `src/config.py`."""
 
-    vocab_size: int = 30_522
-    hidden: int = 768
-    layers: int = 12
-    heads: int = 12
-    intermediate: int = 3_072
-    max_positions: int = 512
-    type_vocab: int = 2
-    eps: float = 1e-12
-    dropout: float = 0.1
+    vocab_size: int = BERT["vocab_size"]
+    hidden: int = BERT["hidden"]
+    layers: int = BERT["layers"]
+    heads: int = BERT["heads"]
+    intermediate: int = BERT["intermediate"]
+    max_positions: int = BERT["max_positions"]
+    type_vocab: int = BERT["type_vocab"]
+    eps: float = BERT["eps"]
+    dropout: float = BERT["dropout"]
 
 
 class Embeddings(nn.Module):
@@ -35,13 +40,15 @@ class Embeddings(nn.Module):
 
     def __init__(self, config: EncoderConfig):
         super().__init__()
-        self.word = nn.Embedding(config.vocab_size, config.hidden, padding_idx=0)
+        self.word = nn.Embedding(config.vocab_size, config.hidden, padding_idx=PAD_ID)
         self.position = nn.Embedding(config.max_positions, config.hidden)
         self.token_type = nn.Embedding(config.type_vocab, config.hidden)
         self.norm = nn.LayerNorm(config.hidden, eps=config.eps)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, ids: torch.Tensor) -> torch.Tensor:
+        if ids.shape[1] > self.position.num_embeddings:
+            raise ValueError(f"a request of {ids.shape[1]} word pieces is longer than the {self.position.num_embeddings} positions BERT knows")
         positions = self.position.weight[: ids.shape[1]]
         # Every request is a single sentence, so every piece has BERT's first segment type.
         return self.dropout(self.norm(self.word(ids) + positions + self.token_type.weight[0]))

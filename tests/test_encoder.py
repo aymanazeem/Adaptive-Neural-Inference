@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
@@ -69,6 +71,55 @@ def test_a_missing_weight_is_named(tiny_bert, tmp_path):
 def test_only_the_layers_asked_for_are_read(tiny_bert):
     state, _ = pretrained_state(tiny_bert[1], 2)
     assert {name.split(".")[1] for name in state if name.startswith("layers.")} == {"0", "1"}
+
+
+def test_dropout_acts_while_training_and_never_when_answering(monkeypatch):
+    torch.manual_seed(0)
+    encoder = Encoder(TINY)
+    rates = []
+    real = torch.nn.functional.scaled_dot_product_attention
+
+    def spy(*args, dropout_p=0.0, **kwargs):
+        rates.append(dropout_p)
+        return real(*args, dropout_p=dropout_p, **kwargs)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", spy)
+    encoder.train()
+    assert not torch.equal(run(encoder, IDS, MASK)[-1], run(encoder, IDS, MASK)[-1])
+    assert set(rates) == {TINY.dropout}
+    rates.clear()
+    encoder.eval()
+    with torch.no_grad():
+        assert torch.equal(run(encoder, IDS, MASK)[-1], run(encoder, IDS, MASK)[-1])
+    assert set(rates) == {0.0}
+
+
+def test_a_request_longer_than_the_position_table_is_refused():
+    encoder = Encoder(TINY)
+    with pytest.raises(ValueError, match="longer than"):
+        encoder.embeddings(torch.ones(1, TINY.max_positions + 1, dtype=torch.long))
+
+
+CONFIG = config.BERT_FILES["config.json"].path
+
+
+@pytest.mark.skipif(not CONFIG.exists(), reason="needs BERT's config.json, which `make data` downloads")
+def test_the_shape_in_the_settings_is_berts_published_one():
+    published = json.loads(CONFIG.read_text())
+    assert config.BERT_SHAPE == {
+        "vocab_size": published["vocab_size"],
+        "hidden": published["hidden_size"],
+        "layers": published["num_hidden_layers"],
+        "heads": published["num_attention_heads"],
+        "intermediate": published["intermediate_size"],
+        "max_positions": published["max_position_embeddings"],
+        "type_vocab": published["type_vocab_size"],
+        "eps": published["layer_norm_eps"],
+        "dropout": published["hidden_dropout_prob"],
+        "init_std": published["initializer_range"],
+    }
+    assert published["attention_probs_dropout_prob"] == published["hidden_dropout_prob"]
+    assert published["hidden_act"] == "gelu" and published["position_embedding_type"] == "absolute"
 
 
 REAL = config.BERT_FILES["model.safetensors"].path

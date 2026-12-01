@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from src.model import MultiExitModel, from_pretrained
-from tests.conftest import TINY
+from tests.conftest import TINY, reference_config
 from tests.test_encoder import IDS, MASK
 
 
@@ -72,6 +72,41 @@ def test_a_pretrained_model_keeps_bert_and_starts_every_exit_from_its_pooler(tin
             torch.testing.assert_close(torch.tanh(head.pool(cls[:, -1])), expected.pooler_output, atol=1e-5, rtol=1e-4)
 
 
-def test_a_shallow_model_keeps_only_its_own_layers(tiny_bert):
-    model = from_pretrained(tiny_bert[1], classes=5, exits=(2,), config=TINY)
+def test_the_last_exit_scores_requests_as_berts_own_classifier_does(tiny_bert):
+    from safetensors.torch import load_file
+    from transformers import BertForSequenceClassification
+
+    _, path = tiny_bert
+    model = from_pretrained(path, classes=5, exits=(1, 2, 3), config=TINY).eval()
+    reference = BertForSequenceClassification(reference_config(num_labels=5)).eval()
+    missing, _ = reference.load_state_dict(load_file(str(path)), strict=False)
+    assert set(missing) == {"classifier.weight", "classifier.bias"}
+    reference.classifier.load_state_dict(model.exits[-1].out.state_dict())
+    with torch.no_grad():
+        logits, _ = model(IDS, MASK)
+        expected = reference(input_ids=IDS, attention_mask=MASK.long()).logits
+    assert (logits[:, -1] - expected).abs().max() < 1e-5
+
+
+def test_a_shallow_model_keeps_bert_s_first_layers_in_order(tiny_bert):
+    reference, path = tiny_bert
+    model = from_pretrained(path, classes=5, exits=(2,), config=TINY).eval()
     assert len(model.encoder.layers) == 2 and model.exit_layers == (2,)
+    with torch.no_grad():
+        _, cls = model(IDS, MASK)
+        expected = reference(input_ids=IDS, attention_mask=MASK.long(), output_hidden_states=True).hidden_states[2]
+    assert (cls[:, 0] - expected[:, 0]).abs().max() < 1e-5
+
+
+def test_running_until_an_exit_takes_one_request_with_dropout_off():
+    model = build()
+    with pytest.raises(ValueError, match="one request"):
+        model.run_until(IDS[:2], lambda *_: True)
+    model.train()
+    with pytest.raises(ValueError, match="eval"):
+        model.run_until(IDS[:1], lambda *_: True)
+
+
+def test_a_model_without_exits_is_refused(tiny_bert):
+    with pytest.raises(ValueError, match="at least one exit"):
+        from_pretrained(tiny_bert[1], classes=5, exits=(), config=TINY)
