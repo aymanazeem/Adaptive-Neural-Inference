@@ -68,6 +68,7 @@ def test_outputs_are_saved_once_and_redone_when_their_model_changes(setup, tmp_p
     run(["joint"], [0], data, tokenizer, CPU, report=lines.append)
     run(["joint"], [0], data, tokenizer, CPU, report=lines.append)
     assert lines == ["joint, seed 0: outputs saved", "joint, seed 0: outputs already saved"]
+    assert sorted(p.name for p in (tmp_path / "joint").iterdir()) == ["seed_0.gaussians.pt", "seed_0.npz", "seed_0.pt"]  # no partial files left
     first = np.load(outputs_path("joint", 0))["test_logits"]
     with torch.no_grad():
         model.exits[0].out.bias.add_(1.0)

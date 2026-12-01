@@ -73,8 +73,8 @@ def test_a_seed_alone_makes_building_and_fine_tuning_exactly_repeatable(sample, 
     settings = Training(1e-3, 0.1, 8, 2, 0.01, 1.0)
     joint = Variant("joint", (1, 2, 3), "fine-tune", "test")
     runs = []
-    for seed in (0, 0, 1):
-        torch.manual_seed(1234)  # whatever ran before, build() must reseed
+    for attempt, seed in enumerate((0, 0, 1)):
+        torch.manual_seed(1234 + attempt)  # each attempt starts from a different state, so only build()'s reseeding can make them match
         model = build(joint, data.intents, seed, tiny_bert[1], TINY)
         fine_tune(model, rows, data.train.labels, settings, seed=seed, device=CPU, report=lambda _: None)
         runs.append(model.state_dict())
