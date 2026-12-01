@@ -73,14 +73,14 @@ This file records the main choices behind the project: what I decided, what I co
 
 **Why.**
 - Starting from a pretrained network pays off on CLINC150. In Larson and others' Table 2, fine-tuned BERT reached 96.2% in-scope accuracy with a threshold. The next best, a small network on pretrained sentence vectors, reached 93.4%, and the rest, which include classifiers built on word counts or word vectors, 88.2% to 90.9%.
-- Much of the work on early exits for text builds on it, including DeeBERT ([Xin and others, 2020](https://aclanthology.org/2020.acl-main.204/)), PABEE ([Zhou and others, 2020](https://arxiv.org/abs/2006.04152)), which also uses ALBERT, and CascadeBERT ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), as does Zhou and others' (2023) early-exit method on CLINC150. So my results can be set beside theirs.
+- Much of the work on early exits for text builds on it, including DeeBERT ([Xin and others, 2020](https://aclanthology.org/2020.acl-main.204/)), CascadeBERT ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)) and Zhou and others' (2023) early-exit method on CLINC150. PABEE ([Zhou and others, 2020](https://arxiv.org/abs/2006.04152)) reports its main results with ALBERT, a lighter version of BERT that shares one set of weights across its layers, and BERT-base as its second network (its Tables 1 and 2). So my results can be set beside theirs.
 - Its 12 layers give 12 places to stop.
 - It is licensed under Apache 2.0, and published as a safetensors file, a format that holds only numbers, so loading it runs no code.
 
 **Alternatives.**
-- **RoBERTa**, a BERT-like network pretrained for longer, spotted out-of-scope requests on CLINC150 better than BERT-base in [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) (Table 2). Its AUROC was 98.4 against 97.3, where AUROC is the chance that a random in-scope request looks more in scope than a random out-of-scope one. The table doesn't say which size of RoBERTa it reports. RoBERTa splits words differently, and less of the early-exit work uses it.
+- **RoBERTa** ([Liu and others, 2019](https://arxiv.org/abs/1907.11692)), BERT's design pretrained in a different way, spotted out-of-scope requests on CLINC150 better than BERT-base in [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) (Table 2). Its AUROC was 98.4% against 97.3%, where AUROC is the chance that a random in-scope request looks more in scope than a random out-of-scope one. The paper uses both sizes of RoBERTa, and the table doesn't say which it reports. I keep BERT-base, which the early-exit work above builds on, and whose word pieces the comparisons share.
 - **DistilBERT**, a 6-layer copy of BERT trained to imitate it, has only 6 places to stop. As a separately pretrained small network it would make a further comparison, which I list in [docs/future_work.md](future_work.md).
-- **The compact BERTs of [Turc and others (2019)](https://arxiv.org/abs/1908.08962)** are separately pretrained too, and most have no safetensors file, only Python pickle files, which can run code when loaded, and TensorFlow or Flax ones.
+- **The compact BERTs of [Turc and others (2019)](https://arxiv.org/abs/1908.08962)** are separately pretrained too, and most have no safetensors file on [Hugging Face](https://huggingface.co/google/bert_uncased_L-4_H-512_A-8): only Python pickle files, which can run code when loaded, and copies for two other frameworks, TensorFlow and Flax.
 - **A network trained from scratch** on CLINC150's 15,000 training requests. Larson and others' results above suggest it would be less accurate.
 
 **Evidence.** `make data` checks the weights' fingerprint. It reports that requests average 11.0 word pieces, counting the markers BERT adds, and that the longest has 33, so the limit of 64 never cuts one.
@@ -91,7 +91,7 @@ This file records the main choices behind the project: what I decided, what I co
 
 **Decision.** I wrote BERT's layers in PyTorch, in `src/encoder.py`, together with a loader that maps the published weights onto them. Each layer has two parts:
 - self-attention, computed with PyTorch's `scaled_dot_product_attention`, in which every word piece's vector takes in information from all the others;
-- a feed-forward network, two matrix products with a GELU function between them, that transforms each vector on its own.
+- a feed-forward network that transforms each vector on its own: two matrix products with a GELU function between them, a smooth curve that passes positive values and damps negative ones.
 
 Each part adds its input back to its output (a residual connection), then rescales every vector to a standard spread (layer normalisation). The model runs the layers one at a time, so it can stop at any exit and skip the layers above it.
 
@@ -123,11 +123,11 @@ Each part adds its input back to its output (a residual connection), then rescal
 Every exit's dense layer starts from BERT's pretrained pooler, the dense layer BERT learned in pretraining by judging whether one sentence follows another. The final linear layer starts from small random weights, drawn as BERT draws them for new layers.
 
 **Why.**
-- This is DeeBERT's exit, in its published code. It is also the classifier BERT itself uses after its last layer, so the full model's only exit and a multi-exit model's last exit are built the same way.
-- It is cheap. For a request of average length, 11 word pieces, an exit takes 1.4 million FLOPs against a layer's 156 million, 0.9%. A multi-exit model's 11 extra exits add 7.8 million weights to the full model's 109.6 million, 7.1%. `make data` prints these figures.
+- This is DeeBERT's exit, in its [published code](https://github.com/huggingface/transformers/blob/v4.40.0/examples/research_projects/deebert/src/modeling_highway_bert.py). It is also the classifier BERT itself uses after its last layer, so the full model's only exit and a multi-exit model's last exit are built the same way.
+- It is cheap. In FLOPs, floating-point operations, where each multiplication and each addition counts as one, an exit takes 1.4 million against a layer's 156 million for a request of average length, 11 word pieces: 0.9%. A multi-exit model's 11 extra exits add 7.8 million weights to the full model's 109.6 million, 7.1%. `make data` prints these figures.
 
 **Alternatives.**
-- **One pooler shared by every exit.** PABEE's paper describes a linear layer at each exit, but its published code first passes every layer's [CLS] vector through BERT's own pooler, shared by all the exits. That takes the same computation as my exits, with 6.5 million fewer weights. BERxiT's published code ([Xin and others, 2021](https://aclanthology.org/2021.eacl-main.8/)) gives every exit its own pooler started from BERT's, exactly as I do.
+- **One pooler shared by every exit.** PABEE's paper describes a linear layer at each exit, but its [published code](https://github.com/huggingface/transformers/blob/v4.40.0/examples/research_projects/bert-loses-patience/pabee/modeling_pabee_bert.py) first passes every layer's [CLS] vector through BERT's own pooler, shared by all the exits. That takes the same computation as my exits, with 11 fewer poolers of 590,592 weights each (768 × 768 plus 768 biases), 6.5 million in all. BERxiT's [published code](https://github.com/castorini/berxit/blob/master/transformers/modeling_highway_bert.py) ([Xin and others, 2021](https://aclanthology.org/2021.eacl-main.8/)) gives every exit its own pooler started from BERT's, exactly as I do.
 - **A heavier exit with its own attention**, as in FastBERT ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/)). Its Table 1 puts it at 46.1 million FLOPs against 1,810 million for a layer, both at 128 word pieces, about 2.5%. Its exit works on every word piece, so that share stays about the same at any length, nearly three times my exit's 0.9% at 11 word pieces.
 - **Averaging all the word pieces' vectors** instead of reading [CLS] alone.
 

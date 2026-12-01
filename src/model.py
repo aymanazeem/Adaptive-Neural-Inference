@@ -14,6 +14,7 @@ from torch import nn
 
 from src import config as settings
 from src.encoder import Encoder, EncoderConfig, pretrained_state
+from src.tokens import PAD_ID
 
 
 class Exit(nn.Module):
@@ -61,13 +62,16 @@ class MultiExitModel(nn.Module):
 
         `stop(position, logits, cls)` is asked at each exit, numbered from 0, and returns True to
         answer there; the last exit always answers. Returns the logits given and the number of
-        layers run. A single request has no padding, so no mask is needed.
+        layers run. `ids` holds one unpadded request, so no mask is needed; it is checked where it
+        is, best on the CPU, and then moved to the model's device.
         """
         if ids.shape[0] != 1:
             raise ValueError(f"run_until takes one request at a time, not {ids.shape[0]}: a batch would need a padding mask")
         if self.training:
             raise ValueError("run_until is for answering requests: call model.eval() first, so that dropout is off")
-        hidden = self.encoder.embeddings(ids)
+        if bool((ids == PAD_ID).any()):
+            raise ValueError("this request contains padding, which run_until has no mask for: pass it unpadded")
+        hidden = self.encoder.embeddings(ids.to(self.encoder.embeddings.word.weight.device))
         position = 0
         for depth, layer in enumerate(self.encoder.layers, start=1):
             hidden = layer(hidden)

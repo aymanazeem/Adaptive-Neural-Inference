@@ -30,7 +30,7 @@ def test_stopping_early_gives_the_same_answer_as_running_every_layer(exits):
     for position, layer in enumerate(exits):
         logits, depth = model.run_until(IDS[:1], lambda at, *_: at == position)
         assert depth == layer
-        torch.testing.assert_close(logits, everything[:, position])
+        assert torch.equal(logits, everything[:, position])
 
 
 def test_stopping_early_skips_the_remaining_layers():
@@ -48,7 +48,7 @@ def test_a_rule_that_never_stops_answers_at_the_last_exit():
     logits, depth = model.run_until(IDS[:1], lambda at, *_: asked.append(at) or False)
     assert depth == 3 and asked == [0, 1]
     with torch.no_grad():
-        torch.testing.assert_close(logits, model(IDS[:1])[0][:, -1])
+        assert torch.equal(logits, model(IDS[:1])[0][:, -1])
 
 
 def test_the_rule_sees_the_exit_scores_and_cls_vector():
@@ -98,10 +98,12 @@ def test_a_shallow_model_keeps_bert_s_first_layers_in_order(tiny_bert):
     assert (cls[:, 0] - expected[:, 0]).abs().max() < 1e-5
 
 
-def test_running_until_an_exit_takes_one_request_with_dropout_off():
+def test_running_until_an_exit_takes_one_unpadded_request_with_dropout_off():
     model = build()
     with pytest.raises(ValueError, match="one request"):
         model.run_until(IDS[:2], lambda *_: True)
+    with pytest.raises(ValueError, match="padding"):
+        model.run_until(IDS[1:2], lambda *_: True)  # this row ends in padding
     model.train()
     with pytest.raises(ValueError, match="eval"):
         model.run_until(IDS[:1], lambda *_: True)

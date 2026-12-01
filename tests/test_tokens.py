@@ -32,8 +32,10 @@ TOKENIZER = config.BERT_FILES["tokenizer.json"].path
 
 
 @pytest.mark.skipif(not TOKENIZER.exists(), reason="needs BERT's tokeniser, which `make data` downloads")
-def test_berts_tokeniser_splits_the_word_the_docs_use_as_an_example():
-    assert load_tokenizer(TOKENIZER, 64).encode("itinerary").tokens == ["[CLS]", "it", "##iner", "##ary", "[SEP]"]
+def test_berts_tokeniser_splits_the_word_the_docs_use_and_pads_with_the_same_id():
+    tokenizer = load_tokenizer(TOKENIZER, 64)
+    assert tokenizer.encode("itinerary").tokens == ["[CLS]", "it", "##iner", "##ary", "[SEP]"]
+    assert tokenizer.token_to_id("[PAD]") == PAD_ID
 
 
 def test_long_requests_are_cut_but_keep_their_end_marker(tokenizer_path):
