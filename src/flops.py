@@ -23,6 +23,22 @@ def exit_flops(classes: int, config: EncoderConfig = EncoderConfig()) -> int:
     return 2 * (config.hidden * config.hidden + config.hidden * classes)
 
 
+def gate_flops(classes: int, config: EncoderConfig = EncoderConfig()) -> int:
+    """One Mahalanobis check: whiten the [CLS] vector by a matrix product, then find its squared
+    distance to every intent's centre, counted like a matrix product: two FLOPs per dimension
+    and centre."""
+    return 2 * (config.hidden * config.hidden + classes * config.hidden)
+
+
+def request_flops(pieces, layers_run, exits_checked, gates_checked, classes: int, config: EncoderConfig = EncoderConfig()):
+    """The FLOPs of each request, given its length and how many layers, exits and gates it ran."""
+    return (
+        np.asarray(layers_run) * layer_flops(pieces, config)
+        + np.asarray(exits_checked) * exit_flops(classes, config)
+        + np.asarray(gates_checked) * gate_flops(classes, config)
+    )
+
+
 def main() -> None:
     """Print the network's size, and what a layer and an exit cost for a request of average length."""
     from src import config

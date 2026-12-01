@@ -33,7 +33,7 @@ This file records the main choices behind the project: what I decided, what I co
 - The models train on the 15,000 in-scope training requests only. CLINC150's 100 out-of-scope training requests are never used.
 - Every choice made after training uses the validation split. It is halved at random, with 10 requests of each intent and 50 out-of-scope requests in each half.
   - One half is for fitting settings to the data, such as how far to soften the models' probabilities and where to set thresholds.
-  - The other half is held back to check the threshold for early exits. The plan is for that check to come with a statistical guarantee: a promise, such as "at most 1 in 100 early answers differs from the full network's", that holds with a stated probability for requests like the validation ones. Reusing data that already fitted other settings would weaken the promise.
+  - The other half is held back to check the threshold for early exits. That check comes with a statistical guarantee: a promise, such as "at most 1 in 100 requests gets a different answer from the one the last exit would give", that holds with a stated probability for requests like the validation ones. Reusing data that already fitted other settings would weaken the promise.
 - The 100 out-of-scope validation requests are not used to choose anything.
 - The test split is used once per standard run, for the reported numbers, and never to choose anything.
 - Training settings are fixed before training starts and not tuned on validation (see "Training the models" below).
@@ -211,4 +211,98 @@ Every model keeps its weights from the last epoch. The seed fixes the starting w
 **Alternatives.** Paraphrases written by people, which would need new data; attacks built to make a model run every layer, which Han and others' survey of dynamic networks describes ([2022](https://arxiv.org/abs/2102.04906), section 7.5); and held-out intents, listed in future work.
 
 **Uncertain.** The slips are made up, not collected from real typing, so they show only one kind of difficulty.
+
+## Calibrating each exit
+
+**Decision.** Each exit's logits are divided by a number of its own, its temperature, before they become probabilities: temperature scaling ([Guo and others, 2017](https://arxiv.org/abs/1706.04599)), with one temperature per exit. Each temperature is chosen to make the right intents as probable as possible, which means the lowest negative log-likelihood, on the in-scope requests of the fitting half of the validation split.
+
+Calibration is measured on the in-scope test requests, before and after, by the expected calibration error (ECE). It sorts answers into 15 bins by confidence, takes the gap between confidence and accuracy in each bin, and averages the gaps, weighted by how many answers each bin holds. I also report ECE with bins that hold equal numbers of answers, the negative log-likelihood, and the Brier score, the mean squared gap between the probabilities and the right answer.
+
+**Why.**
+- The exit rules compare an exit's confidence with a threshold, which only makes sense if confidence means what it says: of the answers given with 90% confidence, about 90% should be right. Modern networks are often overconfident (Guo and others), and an overconfident early exit would let wrong answers out early; an underconfident one would hold right answers back and waste computation. Here almost every exit turned out underconfident (see the README).
+- Dividing every logit by the same number never changes which intent wins, so accuracy stays the same. The Right Tool for the Job ([Schwartz and others, 2020](https://aclanthology.org/2020.acl-main.593/)) used one temperature per exit for its exit decisions in the same way.
+- 15 equal-width bins match Guo and others. But an accurate model gives most of its answers near full confidence, where equal-width bins lump them together and can understate the error ([Kumar and others, 2019](https://arxiv.org/abs/1909.10155)). Bins of equal size are less biased ([Roelofs and others, 2022](https://arxiv.org/abs/2012.08668)), so I report both.
+
+**Alternatives.**
+- **No calibration.** The thresholds below would still be certified, but one shared threshold would mean something different at each exit.
+- **Matrix scaling**, which fits a full matrix to the logits. With many classes it overfits: in Guo and others' Table 1 its ECE was 25.49% on CIFAR-100, a 100-class image task. It can also change which intent wins.
+
+**Uncertain.** Out-of-scope requests have no right intent, so calibration covers in-scope requests only. Each temperature is fitted on 1,500 requests.
+
+## The exit rules
+
+**Decision.** Four rules decide where a request stops:
+- **last**: every request runs to the last exit, as the full-computation baseline for any model;
+- **confidence**: stop at the first exit whose calibrated confidence in its top intent reaches a threshold shared by all exits, as in The Right Tool for the Job;
+- **patience**: stop once the top intent has stayed the same for a set number of exits in a row, as in PABEE;
+- **gated confidence**: as confidence, but an exit may answer only if the request's Mahalanobis distance there is within the limit beyond which that exit declines requests (below). A confident early answer to an unfamiliar request is never let out; the request runs on instead.
+
+**Why.**
+- Confidence is the simplest rule and the one most used with temperature scaling. Patience needs no calibration and is the best-known alternative.
+- An out-of-scope request can look confident at an early exit. Gating sends requests that look unfamiliar on to deeper exits, which may tell them apart better. Zhou and others (2023) used out-of-scope detection at every exit of a multi-exit BERT on CLINC150 for a related purpose, with a different detector.
+
+**Alternatives.**
+- **Entropy** of the probabilities instead of the top probability, as in DeeBERT and FastBERT.
+- **A learned decision to exit**, as in BERxiT. The authors of HashEE ([Sun and others, 2022](https://aclanthology.org/2022.findings-acl.189/)) found that how hard a request is is itself hard to learn: their learned predictors barely beat always guessing the most common answer.
+- **A threshold per exit**, which would multiply the settings to certify.
+
+## Choosing exit thresholds with a guarantee
+
+**Decision.** Each rule's setting is checked on the certifying half of the validation split. The promise is that, with 95% confidence, at most 1% of in-scope requests get a different answer from the one the model's own last exit would give. The candidate thresholds, 38 of them, run from 0.9999 down to about 0.5, evenly spaced on a log scale of 1 minus the threshold; for patience, from 11 exits in a row down to 1. They are tested in that order, from the most cautious, each with an exact binomial test, and the search stops at the first that fails. The last one to pass is used, and if even the first fails, every request runs to the last exit. This is fixed-sequence testing within Learn then Test ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052), section 2 and Algorithm 1).
+
+**Why.**
+- A threshold picked by eye, or to balance accuracy against speed on the same data, makes no promise about new requests. This one does: if new requests are like the validation ones, the chance that the chosen threshold's true disagreement rate is above 1% is at most 5%.
+- Agreement with the last exit needs no labels, and it isolates what stopping early changes. CAT ([Schuster and others, 2021](https://aclanthology.org/2021.emnlp-main.406/)) and CALM ([Schuster and others, 2022](https://arxiv.org/abs/2207.07061)) control early exits by agreement with the full model too, and CALM uses the same testing scheme.
+- Because the order of the candidates is fixed before the data are seen, no correction for trying many candidates is needed.
+- With 1,500 requests, certifying 1% means observing at most 8 disagreements, about 0.5%; that slack is the price of the promise.
+
+**Alternatives.**
+- **A Bonferroni correction** over all 38 candidates instead of a fixed order, which is more cautious.
+- **Conformal risk control** ([Angelopoulos and others, 2022](https://arxiv.org/abs/2208.02814); [Jazbec and others, 2024](https://arxiv.org/abs/2405.20915)), which promises the rate only on average over validation sets, not with stated confidence.
+- **Bounding the loss of accuracy** against the last exit instead of disagreement, which needs labels and lets an early exit that corrects the last one count in its favour.
+
+**Uncertain.**
+- The promise holds for in-scope requests like the validation ones, on average over intents. It says nothing about requests with typing slips or out-of-scope requests, which the evaluation reports separately.
+- It limits disagreement with the last exit, not mistakes: an early answer can differ from the last exit's and still be right.
+
+## Declining requests
+
+**Decision.** At the exit where a request stops, it is declined as out of scope in one of two ways:
+- **by confidence**: if its calibrated confidence is below the level that 95% of the fitting half's in-scope requests reach at that exit ([Hendrycks and Gimpel, 2017](https://arxiv.org/abs/1610.02136));
+- **by distance**: if its Mahalanobis distance there is beyond the distance that 95% of them stay within.
+
+Every exit rule is tried with both, except gated confidence, which always declines by distance.
+
+**Why.**
+- The limits come from in-scope requests only, so no out-of-scope example informs them.
+- Accepting 95% of in-scope requests is the usual point at which out-of-scope detectors are compared: the share of out-of-scope requests still accepted there is called FPR95.
+- Confidence comes free with every answer. The distance did better in Podolskiy and others' tests.
+
+**Alternatives.**
+- **Limits set with out-of-scope examples**, as Larson and others and Zhang and others did, which this project rules out.
+- **Out-of-scope requests as a 151st intent**, which Larson and others found declined fewer of them.
+- **The energy score** ([Liu and others, 2020](https://arxiv.org/abs/2010.03759)), the log of the summed exponentials of the logits. The evaluation measures it at every exit but doesn't use it to decline.
+- **A guaranteed false-alarm rate** for in-scope requests, certified like the exit threshold (Angelopoulos and others, 2021, section 3.4). Certifying both thresholds at once needs a joint test, which I list in [docs/future_work.md](future_work.md).
+
+**Trade-offs.** By design about 5% of in-scope requests are declined, and a declined in-scope request counts as a wrong answer. So in-scope accuracy sits several points below the share of answers that are right. Larson and others' 96.2% came from a threshold set with out-of-scope validation requests, so it isn't comparable.
+
+## What the evaluation measures
+
+**Decision.** For every model and seed, on the test requests and their typo copies:
+- **in-scope accuracy**: the share of in-scope requests answered with the right intent, where a declined request counts as wrong, as in Larson and others;
+- **out-of-scope recall**: the share of out-of-scope requests declined, as in Larson and others;
+- **the share of right answers** before declining, and the share that differ from the last exit's;
+- **layers used and FLOPs** per request, averaged over in-scope and over out-of-scope requests, and how many requests stop at each layer;
+- **for each exit**, as if every request stopped there: accuracy, the calibration measures above, and how well confidence, energy and distance tell in-scope from out-of-scope requests, by AUROC, AUPR with out-of-scope requests as the ones to find, and FPR95.
+
+Results are reported as the mean and spread across the five seeds. `make evaluate` writes them to `results/evaluation.json`, and every seed's own results to `results/evaluation_seeds.json`.
+
+**The headline comparison, fixed before seeing any test result.** The two-stage model with the confidence rule, declining by distance, against the full model declining by distance. They give the same answer at the last exit and decline in the same way, so any difference comes from stopping early. Every other combination is reported alongside it.
+
+**Why.**
+- In-scope accuracy and out-of-scope recall are Larson and others' measures, so the numbers read the same way as theirs, though the thresholds differ.
+- AUROC and AUPR need no threshold, so they compare the scores themselves. FPR95 shows the cost at a fixed operating point.
+- FLOPs count the arithmetic a request needs on any machine. Time is measured separately, by the benchmark, because the two can disagree.
+
+**Uncertain.** One fixed split, with 4,500 in-scope and 1,000 out-of-scope test requests, limits how small a difference can be told from chance. The spread across seeds shows how much training varies, not how much the test sample does.
 

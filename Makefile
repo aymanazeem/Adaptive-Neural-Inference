@@ -6,13 +6,15 @@ PYTHON ?= python3
 PY := ./.venv/bin/python
 PIP := ./.venv/bin/pip
 
-.PHONY: help install data train test smoke clean
+.PHONY: help install data train evaluate charts test smoke clean
 
 help:
 	@echo "Targets, in the order a fresh clone runs them:"
 	@echo "  install   create ./.venv if missing and install the pinned packages (PYTHON=... picks Python 3.12 to 3.14)"
 	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data and the network"
 	@echo "  train     fine-tune every model with every seed, then save what each exit says (hours, on Apple's GPU)"
+	@echo "  evaluate  choose every setting on validation data, then judge every model on the test requests"
+	@echo "  charts    draw the README's charts from the evaluation's results"
 	@echo "  test      run the test suite"
 	@echo "  smoke     run the whole pipeline at toy scale on the CPU, in a throwaway folder, in under a minute"
 	@echo "  clean     remove __pycache__"
@@ -39,6 +41,12 @@ data:
 train:
 	$(PY) -m src.train
 	$(PY) -m src.predict
+
+evaluate:
+	$(PY) -m src.evaluate
+
+charts:
+	$(PY) -m src.charts
 
 test:
 	$(PY) -m pytest -q
