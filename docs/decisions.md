@@ -145,7 +145,7 @@ Every model except the two-stage model's added exits is fine-tuned with the sett
 - The learning rate sets the size of each step the weights take. The optimiser turns each batch's gradients, how the loss would change as each weight changes, into those steps.
 - The optimiser is AdamW with a weight decay of 0.01, a gentle pull of every weight towards zero.
 - As in BERT's own training code ([`optimization.py`](https://github.com/google-research/bert/blob/eedf5716ce1268e56f0a50264a88cafad334ac61/optimization.py)), biases and layer normalisation are left out of the decay, and the gradients are scaled down whenever their combined size exceeds 1 (clipping).
-- AdamW's other settings are PyTorch's defaults. Two differ from BERT's code. Epsilon, a tiny number that stops a division by zero, is 1e-8 rather than 1e-6. And PyTorch applies Adam's bias correction, which allows for its running averages starting at zero; BERT's code leaves it out, so its first steps are larger, while the learning rate is still warming up.
+- AdamW's other settings are PyTorch's defaults. Two differ from BERT's code. Epsilon, a tiny number that stops a division by zero, is 1e-8 rather than 1e-6. And PyTorch applies Adam's bias correction, which allows for its running averages starting at zero; BERT's code leaves it out, so its steps are larger: about twice PyTorch's when the warm-up ends, and still about 5% larger at the last step.
 
 The exits added in the second stage learn for 5 epochs at a learning rate of 2e-4, with the same schedule and optimiser. They learn from the [CLS] vectors of the frozen layers, computed once with dropout off, as the exits will see them when answering.
 
