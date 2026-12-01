@@ -14,7 +14,7 @@ from torch import nn
 
 from src import config as settings
 from src.encoder import Encoder, EncoderConfig, pretrained_state
-from src.tokens import PAD_ID
+from src.tokens import PAD_ID, pad
 
 
 class Exit(nn.Module):
@@ -82,6 +82,24 @@ class MultiExitModel(nn.Module):
                     return logits, depth
                 position += 1
         raise AssertionError("the last layer always has an exit")
+
+
+@torch.no_grad()
+def batched_forward(model: MultiExitModel, rows, device, batch_size: int = settings.INFERENCE_BATCH) -> tuple[torch.Tensor, torch.Tensor]:
+    """Every exit's logits (rows, exits, classes) and [CLS] vectors (rows, exits, hidden) for many
+    requests, on the CPU and in the rows' order. Requests run in order of length, so that batches
+    carry little padding."""
+    model.to(device).eval()
+    order = sorted(range(len(rows)), key=lambda i: len(rows[i]))
+    logits = torch.empty(len(rows), len(model.exit_layers), model.exits[0].out.out_features)
+    cls = torch.empty(len(rows), len(model.exit_layers), model.encoder.config.hidden)
+    for start in range(0, len(rows), batch_size):
+        chosen = order[start : start + batch_size]
+        ids, mask = pad([rows[i] for i in chosen])
+        batch_logits, batch_cls = model(ids.to(device), mask.to(device))
+        logits[chosen] = batch_logits.float().cpu()
+        cls[chosen] = batch_cls.float().cpu()
+    return logits, cls
 
 
 def from_pretrained(path: Path, classes: int, exits: tuple[int, ...], config: EncoderConfig = EncoderConfig()) -> MultiExitModel:

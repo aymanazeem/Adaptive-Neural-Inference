@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 import torch
 
+from src import config
+
 
 @dataclass(frozen=True)
 class Gaussians:
@@ -19,11 +21,13 @@ class Gaussians:
     whiten: torch.Tensor  # (hidden, hidden)
 
 
-def fit_gaussians(vectors: torch.Tensor, labels: torch.Tensor, ridge: float = 1e-6) -> Gaussians:
+def fit_gaussians(vectors: torch.Tensor, labels: torch.Tensor, ridge: float = config.MAHALANOBIS_RIDGE) -> Gaussians:
     """Fit intent centres and a shared covariance to training vectors (rows, hidden).
 
-    A tiny ridge keeps the covariance invertible. It is scaled by each dimension's own variance, so
-    that, like the distance itself, the result does not depend on the units of any dimension."""
+    A tiny ridge keeps the covariance invertible, which layer-normalised vectors need: once
+    rescaled, each vector's numbers sum to zero, so their covariance is singular. The ridge is scaled
+    by each dimension's own variance, so that, like the distance itself, the result does not depend
+    on any dimension's units."""
     x = vectors.double()
     classes = int(labels.max()) + 1
     means = torch.stack([x[labels == c].mean(dim=0) for c in range(classes)])
@@ -37,8 +41,8 @@ def fit_gaussians(vectors: torch.Tensor, labels: torch.Tensor, ridge: float = 1e
 def mahalanobis(vectors: torch.Tensor, gaussians: Gaussians) -> torch.Tensor:
     """The squared Mahalanobis distance from each vector (rows, hidden) to its nearest intent centre.
 
-    Distances are summed from differences, not expanded into products of norms, which is faster
-    but loses precision; the online exit rule computes them the same way, so both agree."""
+    Distances are computed from differences. Expanding them into norms and dot products would be
+    faster, but loses enough precision to flip decisions near a threshold."""
     z = vectors.float() @ gaussians.whiten
     centres = gaussians.means @ gaussians.whiten
     return torch.cdist(z, centres, compute_mode="donot_use_mm_for_euclid_dist").square().min(dim=1).values

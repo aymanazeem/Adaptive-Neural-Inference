@@ -131,7 +131,16 @@ VARIANTS = {
     )
 }
 
-# The share of letters given a typing slip in the harder copies of the test requests, and the
-# seed that picks the slips, the same for every model.
+# Requests per batch when a model runs over many requests without learning: for the saved
+# outputs, and for the fixed vectors the second stage's exits learn from.
+INFERENCE_BATCH = 256
+
+# Before the covariance of an exit's vectors is inverted for the Mahalanobis distance, this share
+# of each dimension's own variance is added to it. BERT's vectors come out of layer normalisation,
+# which makes their covariance exactly singular, so it can't be inverted without this ridge.
+MAHALANOBIS_RIDGE = 1e-6
+
+# The chance that each letter gets a typing slip in the harder copies of the test requests, and
+# the seed that picks the slips, the same for every model.
 TYPO_RATES = (0.05, 0.1, 0.2)
 TYPO_SEED = 0

@@ -22,9 +22,20 @@ def test_the_slips_are_pinned_so_a_change_in_them_shows():
     assert add_typos("will it rain in paris tomorrow", 0.2, seed=0) == "will ii rain in aprsi toomrrow"
 
 
-def test_roughly_the_given_share_of_letters_slip():
+def test_every_long_copy_changes_and_drops_and_doubles_roughly_cancel_out():
     text = "the quick brown fox jumps over the lazy dog " * 50
     changed = sum(add_typos(text, 0.1, seed=s) != text for s in range(20))
     assert changed == 20
     lengths = [len(add_typos(text, 0.1, seed=s)) for s in range(20)]
-    assert abs(sum(lengths) / 20 - len(text)) < 0.05 * len(text)  # drops and doubles roughly cancel out
+    assert abs(sum(lengths) / 20 - len(text)) < 0.05 * len(text)
+
+
+def test_each_letter_slips_with_the_given_probability():
+    copies = 4000
+    for rate in (0.05, 0.2):
+        # A lone letter can't swap, so 3 of the 4 slips change it. In "ab", any slip of the a changes
+        # the text, and a swap uses up the b; otherwise the b slips as a lone letter would.
+        for text, expected in (("a", 0.75 * rate), ("ab", rate + (1 - rate) * 0.75 * rate)):
+            changed = sum(add_typos(text, rate, seed=s) != text for s in range(copies)) / copies
+            spread = (expected * (1 - expected) / copies) ** 0.5
+            assert abs(changed - expected) < 4 * spread, (rate, text, changed, expected)

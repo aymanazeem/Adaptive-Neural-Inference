@@ -36,7 +36,7 @@ This file records the main choices behind the project: what I decided, what I co
   - The other half is held back to check the threshold for early exits. The plan is for that check to come with a statistical guarantee: a promise, such as "at most 1 in 100 early answers differs from the full network's", that holds with a stated probability for requests like the validation ones. Reusing data that already fitted other settings would weaken the promise.
 - The 100 out-of-scope validation requests are not used to choose anything.
 - The test split is used once per standard run, for the reported numbers, and never to choose anything.
-- Training settings are fixed before training starts and not tuned on validation. The change that adds training records them.
+- Training settings are fixed before training starts and not tuned on validation (see "Training the models" below).
 
 **Why.**
 - A request is only unfamiliar if the model has never seen anything like it. Setting a threshold with out-of-scope examples, even validation ones, tells the system what unfamiliar looks like in advance.
@@ -78,7 +78,7 @@ This file records the main choices behind the project: what I decided, what I co
 - It is licensed under Apache 2.0, and published as a safetensors file, a format that holds only numbers, so loading it runs no code.
 
 **Alternatives.**
-- **RoBERTa** ([Liu and others, 2019](https://arxiv.org/abs/1907.11692)), BERT's design pretrained in a different way, spotted out-of-scope requests on CLINC150 better than BERT-base in [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) (Table 2). Its AUROC was 98.4% against 97.3%, where AUROC is the chance that a random in-scope request looks more in scope than a random out-of-scope one. The paper uses both sizes of RoBERTa, and the table doesn't say which it reports. I keep BERT-base, because the published early-exit results above that I compare with use it.
+- **RoBERTa** ([Liu and others, 2019](https://arxiv.org/abs/1907.11692)), BERT's design pretrained in a different way, spotted out-of-scope requests on CLINC150 better than BERT-base in [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) (Table 2). Scoring requests by the Mahalanobis distance described below, under "Saving what each exit says", its AUROC averaged 98.4% over 10 runs, against 97.3% for BERT-base, where AUROC is the chance that a random in-scope request looks more in scope than a random out-of-scope one. The paper uses both sizes of RoBERTa, and the table doesn't say which it reports. I keep BERT-base, because the published early-exit results above that I compare with use it.
 - **DistilBERT**, a 6-layer copy of BERT trained to imitate it, has only 6 places to stop. As a separately pretrained small network it would make a further comparison, which I list in [docs/future_work.md](future_work.md).
 - **The compact BERTs of [Turc and others (2019)](https://arxiv.org/abs/1908.08962)** are separately pretrained too, and most have no safetensors file on [Hugging Face](https://huggingface.co/google/bert_uncased_L-4_H-512_A-8): only Python pickle files, which can run code when loaded, and copies for two other frameworks, TensorFlow and Flax.
 - **A network trained from scratch** on CLINC150's 15,000 training requests. Larson and others' results above suggest it would be less accurate.
@@ -137,38 +137,56 @@ Every exit's dense layer starts from BERT's pretrained pooler, the dense layer B
 
 **Decision.** I train eight kinds of model, each with five seeds, 0 to 4:
 - **the full model**, fine-tuned with one exit after layer 12;
-- **a multi-exit model trained jointly**, with all 12 exits fine-tuned at once on one loss: each exit's cross-entropy weighted by its depth, so exit j counts j/78 ([PABEE](https://arxiv.org/abs/2006.04152), equation 6, after [Kaya and others, 2019](https://arxiv.org/abs/1810.07052));
+- **a multi-exit model trained jointly**, with all 12 exits fine-tuned at once on one loss. Each exit's cross-entropy, a measure of how wrong its probabilities are, is weighted by its depth, so exit j counts j/78, as in [PABEE](https://arxiv.org/abs/2006.04152) (its equation 6);
 - **a multi-exit model trained in two stages**: the full model of the same seed, frozen, with exits added after its first 11 layers and trained on the plain sum of their losses ([DeeBERT](https://aclanthology.org/2020.acl-main.204/), section 3.1);
 - **five shallow models**, the first 2, 4, 6, 8 or 10 layers of BERT, each fine-tuned on its own with one exit after its last layer.
 
-Fine-tuning follows Larson and others' settings for BERT on CLINC150: 5 epochs in batches of 32, at a learning rate of 4e-5 that rises from zero over the first 10% of steps and falls back to zero by the end. The optimiser is AdamW with a weight decay of 0.01, a gentle pull of every weight towards zero, the decay BERT itself was trained with (Devlin and others, 2019, appendix A.2). Biases and layer normalisation are left out of the decay, and gradients are clipped to a total size of 1. The exits added in the second stage learn for 5 epochs at 2e-4, the setting FastBERT used for exits on a frozen network ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/), section 4.3). Every model keeps its weights from the last epoch. The seed fixes the starting weights of the new layers, the dropout and the order of the training requests.
+Every model except the two-stage model's added exits is fine-tuned with the settings Larson and others used with BERT-large on CLINC150, listed in their repository's `hyperparameters.csv`: 5 epochs in batches of 32, at a learning rate of 4e-5 that rises from zero over the first 10% of steps and falls back to zero by the end.
+- The learning rate sets the size of each step the weights take. The optimiser turns each batch's gradients, how the loss would change as each weight changes, into those steps.
+- The optimiser is AdamW with a weight decay of 0.01, a gentle pull of every weight towards zero.
+- As in BERT's own training code ([`optimization.py`](https://github.com/google-research/bert/blob/eedf5716ce1268e56f0a50264a88cafad334ac61/optimization.py)), biases and layer normalisation are left out of the decay, and the gradients are scaled down whenever their combined size exceeds 1 (clipping).
+- AdamW's other settings are PyTorch's defaults. One differs from BERT's code: epsilon, a tiny number that stops a division by zero, is 1e-8 rather than 1e-6.
+
+The exits added in the second stage learn for 5 epochs at a learning rate of 2e-4, with the same schedule and optimiser. They learn from the [CLS] vectors of the frozen layers, computed once with dropout off, as the exits will see them when answering.
+
+Every model keeps its weights from the last epoch. The seed fixes the starting weights of the new layers, the dropout and the order of the training requests.
 
 **Why.**
 - Joint and two-stage training are the two standard ways to train exits. The two-stage model's last exit is exactly the full model, so any difference in its answers comes from stopping early; the joint model's exits shape the shared layers too, which may help the early exits or harm the last one.
-- Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 on GLUE, a standard set of English text tasks, against 72.3 for DeeBERT and 75.9 for PABEE at about the same computation.
+- Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 over the table's GLUE tasks, against 72.3 for DeeBERT and 75.9 for PABEE, all running about a third of BERT's layers. GLUE is a standard set of English text tasks, and the scores are on its test sets.
 - Five seeds show how much a result moves by chance. Training on Apple's GPU is not exactly repeatable even with a fixed seed, so the spread covers that too.
+- Computing the frozen layers' vectors once means the second stage runs the network over the training requests a single time, instead of once per epoch, and never works out gradients for it.
 
 **Alternatives.**
 - **Equal weights for the joint loss**, as in The Right Tool for the Job ([Schwartz and others, 2020](https://aclanthology.org/2020.acl-main.593/)) and BERxiT's joint scheme.
+- **Weights that grow during training.** PABEE says its weights follow [Kaya and others (2019)](https://arxiv.org/abs/1810.07052), but Kaya and others raise each exit's weight gradually during training, up to its share of the network's computation (section 3), where PABEE fixes the weights from the start.
 - **BERxiT's alternating scheme**, which switches between the last exit's loss and the sum of all of them, did better than joint training in later layers in its tests.
 - **Self-distillation**, in which the early exits learn to imitate the last one (FastBERT).
+- **Running the frozen layers again on every pass, with dropout on.** DeeBERT's [published code](https://github.com/huggingface/transformers/blob/v4.40.0/examples/research_projects/deebert/run_glue_deebert.py) does this, and reuses the first stage's learning rate and epochs. Dropout would show each exit slightly different versions of every request, which may help it generalise, at the cost of running the whole network for every batch.
 - **Tuning the learning rate and epochs on validation**, which the split rules forbid.
 
 **Evidence.** Tests check that:
 - fine-tuning a small model on the sample takes it from chance to over 90% right;
-- training on the CPU is exactly repeatable with the same seed, and changes with another;
-- training the added exits leaves every frozen weight untouched, and they start from the full model's trained weights;
+- building and fine-tuning a model on the CPU is exactly repeatable from the seed alone, and changes with another seed;
+- training the added exits leaves every frozen weight untouched, starts them from the full model's trained weights, and takes them from chance to over 60% right on a small random network;
+- a two-stage model is built only on the full model of the same seed and intents, is refused if that model is missing, and is trained again when it changes;
 - a saved model gives the same answers after loading.
 
-**Uncertain.** Larson and others' settings were tuned for BERT-large, not BERT-base. [Uppaal and others (2023)](https://aclanthology.org/2023.acl-long.717/) found that distance-based out-of-scope detection weakens as fine-tuning goes on, so a fixed 5 epochs may not be best for that.
+`make smoke` runs the whole pipeline at toy scale on the CPU, and the tests run it too. It checks that every model trains and saves its outputs, that a second run redoes nothing, and that the two-stage model's last exit gives exactly the full model's answers.
+
+**Uncertain.**
+- Larson and others' settings were tuned for BERT-large, not BERT-base.
+- The second stage's settings are an assumption. FastBERT trained exits on a frozen network for 5 epochs at 2e-4 ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/), section 4.3), but its exits learned by imitating the last exit, not from the labels, and I haven't tried other settings. In the training run the added exits' loss was still falling in the fifth epoch, so they may be under-trained, which would make the two-stage model's early exits look worse than they could be.
+- [Uppaal and others (2023)](https://aclanthology.org/2023.acl-long.717/) found that distance-based out-of-scope detection weakens as fine-tuning goes on, so a fixed 5 epochs may not be best for that.
 
 ## Saving what each exit says
 
-**Decision.** After training, every model runs over the validation and test requests and the typo copies of the test requests, and the program saves every exit's logits. It also saves, at every exit, each request's Mahalanobis distance ([Lee and others, 2018](https://arxiv.org/abs/1807.03888)): how far its [CLS] vector lies from the nearest intent's training requests, allowing for how spread out and correlated the vector's numbers are. The centres and their shared spread are fitted on the in-scope training requests at each exit. A tiny ridge, 1e-6 of each dimension's own variance, keeps the spread invertible.
+**Decision.** After training, every model runs over the validation and test requests and the typo copies of the test requests, and the program saves every exit's logits. It also saves, at every exit, each request's Mahalanobis distance ([Lee and others, 2018](https://arxiv.org/abs/1807.03888)): how far its [CLS] vector lies from the nearest intent's training requests, allowing for how spread out and correlated the vector's numbers are. The centres and their shared spread are fitted on the in-scope training requests at each exit. The distance divides by the spread in every direction, so the spread must be non-zero in all of them (invertible), and layer normalisation, the last step of every layer, leaves one direction with none: once rescaled, each vector's numbers always sum to zero. A ridge, a tiny amount added to each dimension's variance, 1e-6 of that variance, fixes this.
 
 **Why.**
 - Saving every exit's output lets the evaluation try any exit rule offline, without running the models again.
-- In Podolskiy and others' tests on CLINC150, the Mahalanobis distance spotted out-of-scope requests better than the model's own confidence for both networks they tried with each: an AUROC of 95.2% against 94.1% for a convolutional network, and 98.4% against 97.1% for RoBERTa. With BERT-base it reached 97.3% (Table 2). Fitting it on training requests only keeps out-of-scope data out of every setting. Lee and others tuned their version with out-of-distribution examples, which this project doesn't allow.
+- In Podolskiy and others' tests on CLINC150, the Mahalanobis distance spotted out-of-scope requests better than the model's own confidence for both networks they tried with each. Averaged over 10 runs, its AUROC was 95.2% against 94.1% for a convolutional network, and 98.4% against 97.1% for RoBERTa. With BERT-base, for which they report no confidence result, it reached 97.3% (Table 2).
+- Fitting it on training requests only keeps out-of-scope data out of every setting. Lee and others also nudged each input before scoring it and combined the distances from several layers, tuning both on out-of-distribution examples or, in one variant, on adversarial examples: inputs altered slightly to fool the model. I use the plain distance at each exit, as Podolskiy and others did.
 - Scaling the ridge by each dimension's own variance keeps the distance independent of each dimension's units, as the distance itself is.
 
 **Alternatives.**
@@ -176,11 +194,16 @@ Fine-tuning follows Larson and others' settings for BERT on CLINC150: 5 epochs i
 - **Distance to the nearest training requests** ([Sun and others, 2022](https://arxiv.org/abs/2204.06507)) makes no assumption about the shape of each intent's cluster, but needs the training vectors kept for every exit.
 - **Averaging all word pieces' vectors over all layers** first. [Chen and others (2022)](https://aclanthology.org/2022.findings-emnlp.497/) found this raised AUROC on CLINC150 only from 97.58 to 97.88 (Table 5).
 
-**Evidence.** Tests check that the distance equals the textbook formula, is unchanged when a dimension is rescaled, and is larger for requests far from every intent; that outputs come back in the order the requests went in; and that every set gets each exit's logits and distances.
+**Evidence.** Tests check that:
+- the distance equals the textbook formula, is unchanged when a dimension is rescaled, and is larger for requests far from every intent;
+- vectors shaped by layer normalisation have a spread that can't be inverted, and the ridge still gives them finite, sensible distances;
+- the centres come from the training requests only;
+- outputs come back in the order the requests went in, and every set gets each exit's logits and distances;
+- saved outputs are reused, and redone when the model behind them changes.
 
 ## Harder copies of the test requests
 
-**Decision.** Three copies of the test split have typing slips in 5%, 10% and 20% of their letters: a letter dropped, doubled, swapped with the next one or replaced by a random letter. The slips depend only on the request, the rate and one fixed seed, so every model sees the same copies, on any Python version.
+**Decision.** Three copies of the test split have typing slips in about 5%, 10% and 20% of their letters: a letter dropped, doubled, swapped with the next one or replaced by a random letter. The slips depend only on the request, the rate and one fixed seed, so every model sees the same copies, on any Python version.
 
 **Why.** The brief asks how adaptive inference treats difficult inputs. Requests with slips are harder versions of the same requests, with the same answers, so they show whether a model spends more computation on harder inputs and whether its answers stay reliable.
 

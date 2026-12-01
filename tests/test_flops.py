@@ -4,7 +4,7 @@ from torch.utils.flop_counter import FlopCounterMode
 from src.encoder import Layer
 from src.flops import exit_flops, layer_flops
 from src.model import Exit
-from tests.conftest import TINY
+from tests.helpers import TINY
 
 
 def counted(function, *inputs) -> int:

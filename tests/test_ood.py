@@ -33,6 +33,19 @@ def test_rescaling_a_dimension_does_not_change_the_distance():
     torch.testing.assert_close(plain, scaled, rtol=1e-3, atol=1e-3)
 
 
+def test_layer_normalised_vectors_need_the_ridge_and_get_sensible_distances():
+    vectors, labels = clusters(hidden=8)
+    normalised = torch.nn.functional.layer_norm(vectors, (8,))  # every row now sums to zero
+    covariance = torch.cov(normalised.double().T)
+    assert torch.linalg.eigvalsh(covariance)[0] < 1e-10  # singular without a ridge
+    gaussians = fit_gaussians(normalised, labels)
+    typical = mahalanobis(normalised, gaussians)
+    elsewhere = torch.randn(20, 8, generator=torch.Generator().manual_seed(1))
+    far = mahalanobis(torch.nn.functional.layer_norm(elsewhere, (8,)), gaussians)
+    assert mahalanobis(gaussians.means, gaussians).max() < 1e-3
+    assert torch.isfinite(far).all() and far.median() > 3 * typical.median()
+
+
 def test_requests_far_from_every_intent_score_higher():
     vectors, labels = clusters()
     gaussians = fit_gaussians(vectors, labels)

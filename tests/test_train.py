@@ -4,10 +4,10 @@ import torch
 from src import config
 from src.config import Training, Variant
 from src.data import load
-from src.model import MultiExitModel
+from src.model import MultiExitModel, from_pretrained
 from src.tokens import load_tokenizer, pad, pieces
-from src.train import build, exit_weights, fine_tune, load_model, optimiser, per_exit_loss, save, train_heads
-from tests.conftest import TINY
+from src.train import build, exit_weights, fine_tune, load_model, optimiser, per_exit_loss, run, save, train_heads
+from tests.helpers import TINY, save_tiny_bert, twelve_layers
 
 FAST = Training(learning_rate=1e-3, warmup=0.1, batch_size=8, epochs=30, weight_decay=0.01, max_grad_norm=1.0)
 CPU = torch.device("cpu")
@@ -68,28 +68,41 @@ def test_fine_tuning_learns_the_sample(sample):
     assert before < 0.5 and accuracy() > 0.9
 
 
-def test_fine_tuning_on_the_cpu_is_exactly_repeatable(sample):
+def test_a_seed_alone_makes_building_and_fine_tuning_exactly_repeatable(sample, tiny_bert):
     data, rows = sample
     settings = Training(1e-3, 0.1, 8, 2, 0.01, 1.0)
+    joint = Variant("joint", (1, 2, 3), "fine-tune", "test")
     runs = []
     for seed in (0, 0, 1):
-        model = tiny(seed=seed)
+        torch.manual_seed(1234)  # whatever ran before, build() must reseed
+        model = build(joint, data.intents, seed, tiny_bert[1], TINY)
         fine_tune(model, rows, data.train.labels, settings, seed=seed, device=CPU, report=lambda _: None)
         runs.append(model.state_dict())
     assert all(torch.equal(runs[0][k], runs[1][k]) for k in runs[0])
     assert not all(torch.equal(runs[0][k], runs[2][k]) for k in runs[0])
 
 
-def test_training_added_exits_leaves_the_frozen_model_untouched(sample):
+def test_training_added_exits_teaches_them_and_leaves_the_frozen_model_untouched(sample, tiny_bert):
     data, rows = sample
-    model = tiny()
+    model = from_pretrained(tiny_bert[1], 3, (1, 2, 3), TINY)
     before = {k: v.clone() for k, v in model.state_dict().items()}
-    train_heads(model, rows, data.train.labels, FAST, seed=0, device=CPU, report=lambda _: None)
+    ids, mask = pad(rows)
+    labels = torch.tensor(data.train.labels)
+
+    def accuracy(exit):
+        with torch.no_grad():
+            return (model.eval()(ids, mask)[0][:, exit].argmax(-1) == labels).float().mean().item()
+
+    chance = [accuracy(e) for e in (0, 1)]
+    # A random encoder's vectors differ little between requests, so the exits need a strong push.
+    strong = Training(learning_rate=1e-2, warmup=0.1, batch_size=8, epochs=100, weight_decay=0.01, max_grad_norm=1.0)
+    train_heads(model, rows, data.train.labels, strong, seed=0, device=CPU, report=lambda _: None)
     after = model.state_dict()
     for name in before:
         frozen = name.startswith("encoder.") or name.startswith("exits.2.")
         assert torch.equal(before[name], after[name]) == frozen, name
     assert all(p.requires_grad for p in model.parameters())
+    assert all(accuracy(e) > max(0.6, start) for e, start in zip((0, 1), chance))
 
 
 def test_a_saved_model_gives_the_same_answers_after_loading(tmp_path):
@@ -108,6 +121,36 @@ def test_exits_added_to_the_full_model_start_from_its_trained_weights(tmp_path, 
     full = tiny(exits=(3,), seed=5).eval()
     save(full, config.VARIANTS["full"], 0, ["a", "b", "c"], 1.0, tmp_path / "full" / "seed_0.pt")
     heads = Variant("two_stage", (1, 2, 3), "heads", "test")
-    model = build(heads, 3, 0, tiny_bert[1], TINY)
+    model = build(heads, ["a", "b", "c"], 0, tiny_bert[1], TINY)
     assert all(torch.equal(a, b) for a, b in zip(model.encoder.state_dict().values(), full.encoder.state_dict().values()))
     assert all(torch.equal(a, b) for a, b in zip(model.exits[-1].state_dict().values(), full.exits[0].state_dict().values()))
+    with pytest.raises(ValueError, match="not the full model"):
+        build(heads, ["a", "b", "other"], 0, tiny_bert[1], TINY)
+
+
+def test_the_full_model_trains_before_the_two_stage_model_and_retraining_it_makes_that_stale(sample_path, tokenizer_path, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CHECKPOINTS_DIR", tmp_path)
+    monkeypatch.setattr(config, "FINE_TUNE", Training(1e-3, 0.1, 32, 1, 0.01, 1.0))
+    monkeypatch.setattr(config, "HEADS", Training(1e-3, 0.1, 32, 1, 0.01, 1.0))
+    data, tokenizer = load(sample_path), load_tokenizer(tokenizer_path, 64)
+    shape = twelve_layers()
+    _, weights = save_tiny_bert(tmp_path, shape)
+    lines = []
+    run(["two_stage", "full"], [0], data, tokenizer, weights, shape, CPU, report=lines.append)
+    started = [line for line in lines if line.startswith(("full,", "two_stage,"))]
+    assert started[0].startswith("full, seed 0:") and started[1].startswith("two_stage, seed 0:")
+    lines.clear()
+    run(["full", "two_stage"], [0], data, tokenizer, weights, shape, CPU, report=lines.append)
+    assert "full, seed 0: already trained" in lines and "two_stage, seed 0: already trained" in lines
+    lines.clear()
+    run(["full"], [0], data, tokenizer, weights, shape, CPU, force=True, report=lambda _: None)
+    run(["full", "two_stage"], [0], data, tokenizer, weights, shape, CPU, report=lines.append)
+    assert "full, seed 0: already trained" in lines and not any(line == "two_stage, seed 0: already trained" for line in lines)
+
+
+def test_a_two_stage_model_without_its_full_model_is_refused(sample_path, tokenizer_path, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CHECKPOINTS_DIR", tmp_path)
+    shape = twelve_layers()
+    _, weights = save_tiny_bert(tmp_path, shape)
+    with pytest.raises(FileNotFoundError, match="train it first"):
+        run(["two_stage"], [0], load(sample_path), load_tokenizer(tokenizer_path, 64), weights, shape, CPU, report=lambda _: None)

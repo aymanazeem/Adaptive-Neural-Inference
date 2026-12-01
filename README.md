@@ -36,15 +36,15 @@ An exit is a small classifier that reads the vector of the first piece after one
 
 ## Training
 
-Every model is fine-tuned on the 15,000 training requests and never sees a validation or test request while training. I train each kind of model five times, with seeds 0 to 4: a seed fixes the random starting weights of the new layers, the random dropout and the order of the training requests, so the five runs show how much results vary by chance alone.
+Every model is fine-tuned on the 15,000 training requests and never sees a validation or test request while training. I train each kind of model five times, with seeds 0 to 4. A seed fixes the random starting weights of the new layers, the order of the training requests and the dropout, which switches off a random share of the network's values at each training step so that it can't lean on any one of them. The five runs show how much results vary by chance alone.
 
-- **The full model** and **the shallow models** (the first 2, 4, 6, 8 or 10 layers) are fine-tuned with the settings Larson and others published for BERT on CLINC150. These are 5 epochs (passes over the training requests) in batches of 32. The learning rate, the size of each adjustment to the weights, is 4e-5, rising from zero over the first 10% of steps and falling back to zero by the end. The model kept is the one after the last epoch.
-- **The multi-exit model trained jointly** learns all 12 exits at once, from one combined loss: each exit's cross-entropy, a measure of how wrong its probabilities are, weighted by its depth, as in PABEE.
-- **The multi-exit model trained in two stages** is the full model, frozen, with exits added after its first 11 layers and trained on their own, as in DeeBERT. Its last exit is therefore exactly the full model, so any difference in its answers comes from stopping early.
+- **The full model** and **the shallow models** (the first 2, 4, 6, 8 or 10 layers) are fine-tuned with the settings Larson and others used on CLINC150 with BERT-large, a bigger version of BERT. I don't tune them on this data, which keeps the validation split free for choices made after training. These are 5 epochs (passes over the training requests) in batches of 32. The learning rate, the size of each adjustment to the weights, is 4e-5, rising from zero over the first 10% of steps and falling back to zero by the end. The model kept is the one after the last epoch.
+- **The multi-exit model trained jointly** learns all 12 exits at once, with the same settings, from one combined loss: each exit's cross-entropy, a measure of how wrong its probabilities are, weighted by its depth, as in PABEE ([Zhou and others, 2020](https://arxiv.org/abs/2006.04152)).
+- **The multi-exit model trained in two stages** is the full model, frozen, with exits added after its first 11 layers and trained on their own, as in DeeBERT ([Xin and others, 2020](https://aclanthology.org/2020.acl-main.204/)). Its last exit is therefore exactly the full model, so any difference in its answers comes from stopping early.
 
 Training runs on the MacBook Pro's Apple GPU, through PyTorch's MPS backend. Some of its operations are not exactly repeatable, even with a fixed seed, which is another reason for five seeds. After training, the program runs every model over the validation and test requests and saves what every exit says. It also saves how far each request lies from the training requests at each exit, the Mahalanobis distance, a score for spotting out-of-scope requests. From these, the evaluation can try any rule for stopping early without running the models again.
 
-To test harder versions of the requests, it also runs every model on three copies of the test split with typing slips added to 5%, 10% and 20% of the letters: a letter dropped, doubled, swapped with the next or replaced. The slips are the same for every model.
+To test harder versions of the requests, it also runs every model on three copies of the test split with typing slips added to about 5%, 10% and 20% of the letters: a letter dropped, doubled, swapped with the next or replaced. The slips are the same for every model.
 
 ## Running it
 
@@ -55,9 +55,12 @@ make install PYTHON=python3.13   # creates .venv and installs the pinned package
 make data                        # downloads CLINC150 and BERT (440 MB), checks them, and prints the figures above
 make train                       # trains every model with every seed, then saves each exit's outputs; takes hours
 make test                        # runs the tests, which need no downloads
+make smoke                       # runs the whole pipeline at toy scale on the CPU, in under a minute
 ```
 
-`make train` keeps each trained model in `checkpoints/`, which Git ignores, and skips any that already exist, so it can be stopped and resumed.
+`make train` keeps each trained model and its saved outputs in `checkpoints/`, which Git ignores, and skips any that are already done, so it can be stopped and resumed. It trains a two-stage model again if the full model below it has changed, and saves a model's outputs again if the model has changed.
+
+`make smoke` uses a tiny network with random weights and the small sample of requests the tests use, in a throwaway folder. It shows that every step runs and hands the next what it needs, and says nothing about the real results.
 
 Three tests need Google's downloaded files: one compares my network with Hugging Face's on the real weights, and two check the tokeniser and the published settings. They run once `make data` has downloaded the files, and are skipped otherwise, as on GitHub.
 

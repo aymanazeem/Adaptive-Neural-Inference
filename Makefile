@@ -6,7 +6,7 @@ PYTHON ?= python3
 PY := ./.venv/bin/python
 PIP := ./.venv/bin/pip
 
-.PHONY: help install data train test clean
+.PHONY: help install data train test smoke clean
 
 help:
 	@echo "Targets, in the order a fresh clone runs them:"
@@ -14,6 +14,7 @@ help:
 	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data and the network"
 	@echo "  train     fine-tune every model with every seed, then save what each exit says (hours, on Apple's GPU)"
 	@echo "  test      run the test suite"
+	@echo "  smoke     run the whole pipeline at toy scale on the CPU, in a throwaway folder, in under a minute"
 	@echo "  clean     remove __pycache__"
 
 # On Linux, PyTorch's CPU-only build goes in first: the default Linux build brings gigabytes of GPU
@@ -41,6 +42,9 @@ train:
 
 test:
 	$(PY) -m pytest -q
+
+smoke:
+	$(PY) -m tests.smoke
 
 clean:
 	find src tests -type d -name __pycache__ -prune -exec rm -rf {} +

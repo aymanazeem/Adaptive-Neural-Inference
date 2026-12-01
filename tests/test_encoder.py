@@ -7,7 +7,7 @@ from safetensors.torch import load_file, save_file
 from src import config
 from src.encoder import Encoder, EncoderConfig, pretrained_state
 from src.tokens import encode, load_tokenizer
-from tests.conftest import TINY
+from tests.helpers import TINY
 
 IDS = torch.tensor([[2, 17, 41, 8, 99, 3], [2, 64, 3, 0, 0, 0], [2, 5, 6, 7, 8, 3]])
 MASK = IDS != 0

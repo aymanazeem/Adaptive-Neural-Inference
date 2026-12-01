@@ -11,12 +11,12 @@ import torch
 
 from src import config
 from src.data import Dataset, Split, check_counts, load
-from src.download import fetch
-from src.model import MultiExitModel
+from src.download import fetch, sha256_of
+from src.model import MultiExitModel, batched_forward
 from src.noise import add_typos
 from src.ood import fit_gaussians, mahalanobis
 from src.runtime import best_device
-from src.tokens import load_tokenizer, pad, pieces
+from src.tokens import load_tokenizer, pieces
 from src.train import checkpoint_path, load_model
 
 
@@ -26,23 +26,6 @@ def outputs_path(variant: str, seed: int):
 
 def gaussians_path(variant: str, seed: int):
     return config.CHECKPOINTS_DIR / variant / f"seed_{seed}.gaussians.pt"
-
-
-@torch.no_grad()
-def exit_outputs(model: MultiExitModel, rows, device, batch_size: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
-    """Every exit's logits (rows, exits, classes) and [CLS] vectors (rows, exits, hidden), on the CPU,
-    in the rows' order. Rows run in order of length so that batches carry little padding."""
-    model.to(device).eval()
-    order = sorted(range(len(rows)), key=lambda i: len(rows[i]))
-    logits = torch.empty(len(rows), len(model.exit_layers), model.exits[0].out.out_features)
-    cls = torch.empty(len(rows), len(model.exit_layers), model.encoder.config.hidden)
-    for start in range(0, len(rows), batch_size):
-        chosen = order[start : start + batch_size]
-        ids, mask = pad([rows[i] for i in chosen])
-        batch_logits, batch_cls = model(ids.to(device), mask.to(device))
-        logits[chosen] = batch_logits.float().cpu()
-        cls[chosen] = batch_cls.float().cpu()
-    return logits, cls
 
 
 def evaluation_sets(data: Dataset) -> dict[str, Split]:
@@ -59,13 +42,13 @@ def predict(model: MultiExitModel, data: Dataset, tokenizer, device) -> tuple[di
 
     The Gaussians are fitted to the training requests' [CLS] vectors at each exit, never to
     validation or test requests."""
-    _, train_cls = exit_outputs(model, pieces(tokenizer, data.train.texts), device)
+    _, train_cls = batched_forward(model, pieces(tokenizer, data.train.texts), device)
     train_labels = torch.tensor(data.train.labels)
     gaussians = [fit_gaussians(train_cls[:, e], train_labels) for e in range(train_cls.shape[1])]
     outputs = {"exits": np.array(model.exit_layers)}
     for name, split in evaluation_sets(data).items():
         rows = pieces(tokenizer, split.texts)
-        logits, cls = exit_outputs(model, rows, device)
+        logits, cls = batched_forward(model, rows, device)
         outputs[f"{name}_logits"] = logits.numpy()
         outputs[f"{name}_mahalanobis"] = torch.stack([mahalanobis(cls[:, e], g) for e, g in enumerate(gaussians)], dim=1).numpy()
         outputs[f"{name}_labels"] = np.array(split.labels)
@@ -74,29 +57,49 @@ def predict(model: MultiExitModel, data: Dataset, tokenizer, device) -> tuple[di
     return outputs, fitted
 
 
+def up_to_date(variant: str, seed: int, source: str) -> bool:
+    """Whether saved outputs exist and came from the checkpoint with fingerprint `source`."""
+    path = outputs_path(variant, seed)
+    if not path.exists() or not gaussians_path(variant, seed).exists():
+        return False
+    with np.load(path) as saved:
+        return "checkpoint_sha256" in saved and str(saved["checkpoint_sha256"]) == source
+
+
+def run(names, seeds, data: Dataset, tokenizer, device=None, force: bool = False, report=print) -> None:
+    """Save the outputs of every trained model named, unless up-to-date outputs exist."""
+    device = device or best_device()
+    for seed in seeds:
+        for name in [name for name in config.VARIANTS if name in names]:
+            checkpoint = checkpoint_path(name, seed)
+            if not checkpoint.exists():
+                report(f"{name}, seed {seed}: not trained yet, skipped")
+                continue
+            source = sha256_of(checkpoint)
+            if not force and up_to_date(name, seed, source):
+                report(f"{name}, seed {seed}: outputs already saved")
+                continue
+            model, _ = load_model(checkpoint)
+            outputs, fitted = predict(model, data, tokenizer, device)
+            outputs["checkpoint_sha256"] = np.array(source)
+            torch.save(fitted, gaussians_path(name, seed))
+            out = outputs_path(name, seed)
+            partial = out.with_name(out.stem + ".part.npz")
+            np.savez(partial, **outputs)
+            partial.replace(out)
+            report(f"{name}, seed {seed}: outputs saved")
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="Save every exit's outputs for each trained model.")
     parser.add_argument("--variants", nargs="+", default=list(config.VARIANTS), choices=list(config.VARIANTS))
     parser.add_argument("--seeds", nargs="+", type=int, default=list(config.SEEDS))
-    parser.add_argument("--force", action="store_true", help="predict again even if outputs exist")
+    parser.add_argument("--force", action="store_true", help="predict again even if up-to-date outputs exist")
     args = parser.parse_args(argv)
-
     data = load(fetch(config.CLINC_FULL))
     check_counts(data)
     tokenizer = load_tokenizer(fetch(config.BERT_FILES["tokenizer.json"]), config.MAX_PIECES)
-    device = best_device()
-    for seed in args.seeds:
-        for name in args.variants:
-            out = outputs_path(name, seed)
-            if out.exists() and not args.force:
-                continue
-            model, _ = load_model(checkpoint_path(name, seed))
-            outputs, fitted = predict(model, data, tokenizer, device)
-            torch.save(fitted, gaussians_path(name, seed))
-            partial = out.with_name(out.stem + ".part.npz")
-            np.savez(partial, **outputs)
-            partial.replace(out)
-            print(f"{name}, seed {seed}: outputs saved")
+    run(args.variants, args.seeds, data, tokenizer, force=args.force)
 
 
 if __name__ == "__main__":

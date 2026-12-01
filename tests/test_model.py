@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from src.model import MultiExitModel, from_pretrained
-from tests.conftest import TINY, reference_config
+from tests.helpers import TINY, reference_config
 from tests.test_encoder import IDS, MASK
 
 
