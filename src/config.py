@@ -80,3 +80,58 @@ DOWNLOADS = (CLINC_FULL, *BERT_FILES.values())
 
 # Longer requests are cut to this many word pieces. CLINC150's longest needs far fewer.
 MAX_PIECES = 64
+
+# Trained models and their outputs stay on this computer and out of Git.
+CHECKPOINTS_DIR = ROOT / "checkpoints"
+
+# Every model is trained once with each of these seeds, which fix the random starting weights of
+# the exits, the dropout and the order of the training data.
+SEEDS = (0, 1, 2, 3, 4)
+
+
+@dataclass(frozen=True)
+class Training:
+    learning_rate: float
+    warmup: float  # the share of steps over which the learning rate rises from zero, before falling back to zero
+    batch_size: int
+    epochs: int
+    weight_decay: float
+    max_grad_norm: float
+
+
+# Larson and others' settings for BERT on CLINC150 (hyperparameters.csv in their repository), used
+# as they are rather than tuned, so that the validation split stays free for later choices.
+FINE_TUNE = Training(learning_rate=4e-5, warmup=0.1, batch_size=32, epochs=5, weight_decay=0.01, max_grad_norm=1.0)
+
+# Exits added to a frozen, already fine-tuned model learn on fixed features. FastBERT (Liu and
+# others, 2020, section 4.3) trained its exits on a frozen model for 5 epochs at 2e-4, so I do too.
+HEADS = Training(learning_rate=2e-4, warmup=0.1, batch_size=32, epochs=5, weight_decay=0.01, max_grad_norm=1.0)
+
+ALL_LAYERS = tuple(range(1, 13))
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One way to build and train a model. `stage` is "fine-tune" (every weight trains, starting from
+    BERT) or "heads" (exits are added to the frozen full model of the same seed, and only they train)."""
+
+    name: str
+    exits: tuple[int, ...]
+    stage: str
+    description: str
+
+
+VARIANTS = {
+    variant.name: variant
+    for variant in (
+        Variant("full", (12,), "fine-tune", "all 12 layers, with one exit after the last"),
+        Variant("joint", ALL_LAYERS, "fine-tune", "an exit after every layer, all trained together"),
+        Variant("two_stage", ALL_LAYERS, "heads", "the full model, frozen, with exits added after every layer"),
+        *(Variant(f"first_{k}", (k,), "fine-tune", f"only the first {k} layers, with one exit after the last") for k in (2, 4, 6, 8, 10)),
+    )
+}
+
+# The share of letters given a typing slip in the harder copies of the test requests, and the
+# seed that picks the slips, the same for every model.
+TYPO_RATES = (0.05, 0.1, 0.2)
+TYPO_SEED = 0

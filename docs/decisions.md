@@ -133,3 +133,58 @@ Every exit's dense layer starts from BERT's pretrained pooler, the dense layer B
 
 **Uncertain.** I took this design from the literature and haven't compared the alternatives on this data.
 
+## Training the models
+
+**Decision.** I train eight kinds of model, each with five seeds, 0 to 4:
+- **the full model**, fine-tuned with one exit after layer 12;
+- **a multi-exit model trained jointly**, with all 12 exits fine-tuned at once on one loss: each exit's cross-entropy weighted by its depth, so exit j counts j/78 ([PABEE](https://arxiv.org/abs/2006.04152), equation 6, after [Kaya and others, 2019](https://arxiv.org/abs/1810.07052));
+- **a multi-exit model trained in two stages**: the full model of the same seed, frozen, with exits added after its first 11 layers and trained on the plain sum of their losses ([DeeBERT](https://aclanthology.org/2020.acl-main.204/), section 3.1);
+- **five shallow models**, the first 2, 4, 6, 8 or 10 layers of BERT, each fine-tuned on its own with one exit after its last layer.
+
+Fine-tuning follows Larson and others' settings for BERT on CLINC150: 5 epochs in batches of 32, at a learning rate of 4e-5 that rises from zero over the first 10% of steps and falls back to zero by the end. The optimiser is AdamW with a weight decay of 0.01, a gentle pull of every weight towards zero, the decay BERT itself was trained with (Devlin and others, 2019, appendix A.2). Biases and layer normalisation are left out of the decay, and gradients are clipped to a total size of 1. The exits added in the second stage learn for 5 epochs at 2e-4, the setting FastBERT used for exits on a frozen network ([Liu and others, 2020](https://aclanthology.org/2020.acl-main.537/), section 4.3). Every model keeps its weights from the last epoch. The seed fixes the starting weights of the new layers, the dropout and the order of the training requests.
+
+**Why.**
+- Joint and two-stage training are the two standard ways to train exits. The two-stage model's last exit is exactly the full model, so any difference in its answers comes from stopping early; the joint model's exits shape the shared layers too, which may help the early exits or harm the last one.
+- Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 on GLUE, a standard set of English text tasks, against 72.3 for DeeBERT and 75.9 for PABEE at about the same computation.
+- Five seeds show how much a result moves by chance. Training on Apple's GPU is not exactly repeatable even with a fixed seed, so the spread covers that too.
+
+**Alternatives.**
+- **Equal weights for the joint loss**, as in The Right Tool for the Job ([Schwartz and others, 2020](https://aclanthology.org/2020.acl-main.593/)) and BERxiT's joint scheme.
+- **BERxiT's alternating scheme**, which switches between the last exit's loss and the sum of all of them, did better than joint training in later layers in its tests.
+- **Self-distillation**, in which the early exits learn to imitate the last one (FastBERT).
+- **Tuning the learning rate and epochs on validation**, which the split rules forbid.
+
+**Evidence.** Tests check that:
+- fine-tuning a small model on the sample takes it from chance to over 90% right;
+- training on the CPU is exactly repeatable with the same seed, and changes with another;
+- training the added exits leaves every frozen weight untouched, and they start from the full model's trained weights;
+- a saved model gives the same answers after loading.
+
+**Uncertain.** Larson and others' settings were tuned for BERT-large, not BERT-base. [Uppaal and others (2023)](https://aclanthology.org/2023.acl-long.717/) found that distance-based out-of-scope detection weakens as fine-tuning goes on, so a fixed 5 epochs may not be best for that.
+
+## Saving what each exit says
+
+**Decision.** After training, every model runs over the validation and test requests and the typo copies of the test requests, and the program saves every exit's logits. It also saves, at every exit, each request's Mahalanobis distance ([Lee and others, 2018](https://arxiv.org/abs/1807.03888)): how far its [CLS] vector lies from the nearest intent's training requests, allowing for how spread out and correlated the vector's numbers are. The centres and their shared spread are fitted on the in-scope training requests at each exit. A tiny ridge, 1e-6 of each dimension's own variance, keeps the spread invertible.
+
+**Why.**
+- Saving every exit's output lets the evaluation try any exit rule offline, without running the models again.
+- In Podolskiy and others' tests on CLINC150, the Mahalanobis distance spotted out-of-scope requests better than the model's own confidence for both networks they tried with each: an AUROC of 95.2% against 94.1% for a convolutional network, and 98.4% against 97.1% for RoBERTa. With BERT-base it reached 97.3% (Table 2). Fitting it on training requests only keeps out-of-scope data out of every setting. Lee and others tuned their version with out-of-distribution examples, which this project doesn't allow.
+- Scaling the ridge by each dimension's own variance keeps the distance independent of each dimension's units, as the distance itself is.
+
+**Alternatives.**
+- **The model's own confidence**, its largest probability, comes free with the logits, and the evaluation uses it too.
+- **Distance to the nearest training requests** ([Sun and others, 2022](https://arxiv.org/abs/2204.06507)) makes no assumption about the shape of each intent's cluster, but needs the training vectors kept for every exit.
+- **Averaging all word pieces' vectors over all layers** first. [Chen and others (2022)](https://aclanthology.org/2022.findings-emnlp.497/) found this raised AUROC on CLINC150 only from 97.58 to 97.88 (Table 5).
+
+**Evidence.** Tests check that the distance equals the textbook formula, is unchanged when a dimension is rescaled, and is larger for requests far from every intent; that outputs come back in the order the requests went in; and that every set gets each exit's logits and distances.
+
+## Harder copies of the test requests
+
+**Decision.** Three copies of the test split have typing slips in 5%, 10% and 20% of their letters: a letter dropped, doubled, swapped with the next one or replaced by a random letter. The slips depend only on the request, the rate and one fixed seed, so every model sees the same copies, on any Python version.
+
+**Why.** The brief asks how adaptive inference treats difficult inputs. Requests with slips are harder versions of the same requests, with the same answers, so they show whether a model spends more computation on harder inputs and whether its answers stay reliable.
+
+**Alternatives.** Paraphrases written by people, which would need new data; attacks built to make a model run every layer, which Han and others' survey of dynamic networks describes ([2022](https://arxiv.org/abs/2102.04906), section 7.5); and held-out intents, listed in future work.
+
+**Uncertain.** The slips are made up, not collected from real typing, so they show only one kind of difficulty.
+

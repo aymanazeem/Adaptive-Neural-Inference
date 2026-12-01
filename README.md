@@ -4,7 +4,7 @@ This project asks whether a neural network can spend less computation on easy in
 
 A network of this kind processes a request through a stack of layers, each refining the last one's result. I plan to give it an early exit after each layer: a small classifier that can answer there, so that an easy request stops early and a hard one carries on through more layers.
 
-Right now the repository holds the data step, the network with its early exits, and the automatic checks. Training, the evaluation and the timings on Apple Silicon follow in later changes, and this page will describe each one, with its results, as it lands. The reasons behind each choice are in [docs/decisions.md](docs/decisions.md).
+Right now the repository holds the data step, the network with its early exits, the training, and the automatic checks. The evaluation and the timings on Apple Silicon follow in later changes, and this page will describe each one, with its results, as it lands. The reasons behind each choice are in [docs/decisions.md](docs/decisions.md).
 
 ## The data
 
@@ -34,6 +34,18 @@ An exit is a small classifier that reads the vector of the first piece after one
 - **multi-exit models**: an exit after every layer, so a request can stop after any of them;
 - **shallow models**: only the first few layers, with one exit after the last, for comparison with stopping early.
 
+## Training
+
+Every model is fine-tuned on the 15,000 training requests and never sees a validation or test request while training. I train each kind of model five times, with seeds 0 to 4: a seed fixes the random starting weights of the new layers, the random dropout and the order of the training requests, so the five runs show how much results vary by chance alone.
+
+- **The full model** and **the shallow models** (the first 2, 4, 6, 8 or 10 layers) are fine-tuned with the settings Larson and others published for BERT on CLINC150. These are 5 epochs (passes over the training requests) in batches of 32. The learning rate, the size of each adjustment to the weights, is 4e-5, rising from zero over the first 10% of steps and falling back to zero by the end. The model kept is the one after the last epoch.
+- **The multi-exit model trained jointly** learns all 12 exits at once, from one combined loss: each exit's cross-entropy, a measure of how wrong its probabilities are, weighted by its depth, as in PABEE.
+- **The multi-exit model trained in two stages** is the full model, frozen, with exits added after its first 11 layers and trained on their own, as in DeeBERT. Its last exit is therefore exactly the full model, so any difference in its answers comes from stopping early.
+
+Training runs on the MacBook Pro's Apple GPU, through PyTorch's MPS backend. Some of its operations are not exactly repeatable, even with a fixed seed, which is another reason for five seeds. After training, the program runs every model over the validation and test requests and saves what every exit says. It also saves how far each request lies from the training requests at each exit, the Mahalanobis distance, a score for spotting out-of-scope requests. From these, the evaluation can try any rule for stopping early without running the models again.
+
+To test harder versions of the requests, it also runs every model on three copies of the test split with typing slips added to 5%, 10% and 20% of the letters: a letter dropped, doubled, swapped with the next or replaced. The slips are the same for every model.
+
 ## Running it
 
 You need `make` and Python 3.12, 3.13 or 3.14, the versions the project supports. The automatic checks on GitHub use Python 3.13. On an Apple Silicon Mac, `make install` installs PyTorch's standard build, which can use Apple's GPU; on Linux, its CPU-only build.
@@ -41,8 +53,11 @@ You need `make` and Python 3.12, 3.13 or 3.14, the versions the project supports
 ```
 make install PYTHON=python3.13   # creates .venv and installs the pinned packages
 make data                        # downloads CLINC150 and BERT (440 MB), checks them, and prints the figures above
+make train                       # trains every model with every seed, then saves each exit's outputs; takes hours
 make test                        # runs the tests, which need no downloads
 ```
+
+`make train` keeps each trained model in `checkpoints/`, which Git ignores, and skips any that already exist, so it can be stopped and resumed.
 
 Three tests need Google's downloaded files: one compares my network with Hugging Face's on the real weights, and two check the tokeniser and the published settings. They run once `make data` has downloaded the files, and are skipped otherwise, as on GitHub.
 
