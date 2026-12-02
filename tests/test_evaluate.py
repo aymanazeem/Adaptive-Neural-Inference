@@ -152,6 +152,34 @@ def test_a_rule_with_no_certified_threshold_runs_every_request_to_the_last_exit(
     assert confidence["test"]["gflops_in_scope"] == last["gflops_in_scope"]  # only the last exit runs, so it costs no more
 
 
+def test_declining_by_confidence_uses_the_calibrated_probabilities():
+    # Raw, the in-scope request's top probability is 0.73, below the limit of 0.8; divided by a
+    # temperature of 0.5 it becomes 0.88, above it. The out-of-scope request stays below either way.
+    outputs = Outputs(np.array([[[1.0, 0.0]], [[0.1, 0.0]]]), np.zeros((2, 1)), np.array([0, OOS_LABEL]), np.full(2, 8))
+    fitted = Fitted(np.array([0.5]), np.array([0.8]), np.array([1.0]))
+    report = system(np.zeros(2, dtype=int), "confidence", "last", outputs, fitted.probabilities(outputs), fitted, np.array([12]))
+    assert report["in_scope_declined"] == 0.0 and report["in_scope_accuracy"] == 1.0 and report["oos_recall"] == 1.0
+
+
+def test_each_exits_scores_point_the_right_way():
+    report = run(sets_for())
+    for row in report["per_exit"]:
+        assert row["auroc"]["distance"] > 0.9 and row["oos_recall"]["distance"] > 0.9  # out-of-scope requests lie far away
+        assert row["auroc"]["confidence"] > 0.5 and row["ece_after"] <= row["ece_before"] + 0.02
+    accuracy = [row["accuracy"] for row in report["per_exit"]]
+    assert accuracy == sorted(accuracy) and accuracy[0] < 0.9 < accuracy[-1]  # each exit's own answers, surer with depth
+    assert all(t != 1.0 for t in report["fitted"]["temperatures"])
+
+
+def test_only_in_scope_requests_count_towards_the_promise():
+    right, wrong = [2.0, 0.0], [0.0, 2.0]
+    logits = np.array([[right, right], [wrong, right]])  # the out-of-scope request's early answer differs from its last
+    outputs = Outputs(logits, np.zeros((2, 2)), np.array([0, OOS_LABEL]), np.full(2, 8))
+    fitted = Fitted(np.ones(2), np.zeros(2), np.ones(2))
+    report = system(np.zeros(2, dtype=int), "distance", "confidence", outputs, fitted.probabilities(outputs), fitted, np.array([6, 12]))
+    assert report["differs_from_last_exit"] == 0.0
+
+
 def test_declines_are_split_between_early_exits_and_the_last():
     # Two exits, four in-scope requests and one out-of-scope. A and B stop early and are declined
     # there; the last exit would have kept A and answered it right, but would have got B wrong.

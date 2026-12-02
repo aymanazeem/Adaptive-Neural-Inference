@@ -54,7 +54,8 @@ def mahalanobis(vectors: torch.Tensor, gaussians: Gaussians) -> torch.Tensor:
 
 
 def energy(logits: np.ndarray) -> np.ndarray:
-    """Minus the energy of Liu and others (2020): the log of the summed exponentials of the logits."""
+    """Minus the energy score of Liu and others (2020, https://arxiv.org/abs/2010.03759): the log
+    of the summed exponentials of the logits."""
     top = logits.max(axis=-1)
     return top + np.log(np.exp(logits - top[..., None]).sum(axis=-1))
 

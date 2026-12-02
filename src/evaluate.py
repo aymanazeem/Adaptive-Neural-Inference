@@ -189,6 +189,7 @@ def per_exit(test: Outputs, fitted: Fitted, exits: np.ndarray) -> list[dict]:
                 "temperature": float(fitted.temperatures[e]),
                 "ece_before": ece(raw[:, e].max(axis=1), right, config.ECE_BINS),
                 "ece_after": ece(confidence, right, config.ECE_BINS),
+                "ece_equal_mass_before": ece_equal_mass(raw[:, e].max(axis=1), right, config.ECE_BINS),
                 "ece_equal_mass_after": ece_equal_mass(confidence, right, config.ECE_BINS),
                 "nll_before": nll(raw[:, e], inside.labels),
                 "nll_after": nll(calibrated[:, e], inside.labels),
@@ -289,6 +290,8 @@ def evaluate_all(data: Dataset, report=print) -> tuple[dict, dict, dict]:
         runs[name] = {}
         for seed in seeds:
             exits, sets, fingerprint = read(outputs_path(name, seed))
+            if not np.array_equal(sets["val"].labels, data.val.labels):
+                raise ValueError(f"{name}, seed {seed}: its saved validation labels don't match the data, so the halves would be wrong; save its outputs again")
             runs[name][str(seed)] = {"checkpoint_sha256": fingerprint, **evaluate_run(exits, sets, fit_rows, certify_rows)}
         summary[name] = collect(list(runs[name].values()))
         evaluated[name] = seeds
