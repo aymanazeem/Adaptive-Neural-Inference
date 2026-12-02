@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from src.data import OOS_LABEL
-from src.evaluate import SETS, Fitted, Outputs, collect, evaluate_run, rounded, system, table
+from src.evaluate import SETS, Fitted, Outputs, collect, evaluate_run, oracle, promise_table, rounded, system, table
 from src.flops import request_flops
 
 
@@ -28,14 +28,63 @@ def sets_for(seed=0, **kwargs):
     return {name: synthetic(seed=seed + i, **kwargs) for i, name in enumerate(SETS)}
 
 
+def settings_of(report) -> dict:
+    return {name: system["setting"] for name, system in report["systems"].items()}
+
+
+# Enough in-scope requests in each validation half (315) for a 1% promise at 95% confidence, which
+# needs at least 299, so that real thresholds get certified and the checks below compare them.
+LARGE = {"per_class": 210}
+
+
 def test_no_setting_depends_on_the_test_requests():
-    sets = sets_for()
+    sets = sets_for(**LARGE)
     before = run(sets)
-    sets["test"] = synthetic(seed=99, spread=0.1)
+    assert all(setting is not None for setting in settings_of(before).values())
+    for name in SETS[1:]:
+        sets[name] = synthetic(seed=99, spread=0.1, **LARGE)
+    after = run(sets)
+    assert after["fitted"] == before["fitted"] and settings_of(after) == settings_of(before)
+    assert after["per_exit"] != before["per_exit"]
+
+
+def test_no_setting_depends_on_the_out_of_scope_validation_requests():
+    sets = sets_for(**LARGE)
+    before = run(sets)
+    outside = sets["val"].labels == OOS_LABEL
+    sets["val"].logits[outside] = np.random.default_rng(5).normal(0, 10, sets["val"].logits[outside].shape)
+    sets["val"].distances[outside] = 0.0
+    after = run(sets)
+    assert after["fitted"] == before["fitted"] and settings_of(after) == settings_of(before)
+
+
+def test_the_certifying_half_sets_thresholds_but_fits_nothing():
+    sets = sets_for(**LARGE)
+    before = run(sets)
+    certifying = np.zeros(len(sets["val"].labels), dtype=bool)
+    certifying[1::2] = True
+    rows = np.where(certifying & (sets["val"].labels != OOS_LABEL))[0]
+    sets["val"].logits[rows, :-1] = np.roll(sets["val"].logits[rows, -1:], 1, axis=2) * 3  # early exits confidently disagree
     after = run(sets)
     assert after["fitted"] == before["fitted"]
-    assert {k: v["setting"] for k, v in after["systems"].items()} == {k: v["setting"] for k, v in before["systems"].items()}
-    assert after["per_exit"] != before["per_exit"]
+    assert settings_of(after)["confidence exit, declining by distance"] != settings_of(before)["confidence exit, declining by distance"]
+
+
+def test_settings_are_tried_from_the_most_cautious(monkeypatch):
+    import src.evaluate as evaluate
+
+    tried = {}
+    real = evaluate.choose
+
+    def spy(candidates, disagreements, n, epsilon, delta):
+        candidates = list(candidates)
+        tried.setdefault("patience" if isinstance(candidates[0], int) else "thresholds", candidates)
+        return real(candidates, disagreements, n, epsilon, delta)
+
+    monkeypatch.setattr(evaluate, "choose", spy)
+    run(sets_for(exits=4, **LARGE), exits=(1, 2, 3, 4))
+    assert tried["patience"] == [3, 2, 1]
+    assert tried["thresholds"] == sorted(tried["thresholds"], reverse=True) and tried["thresholds"][0] > 0.999
 
 
 def test_a_multi_exit_model_gets_every_rule_and_a_single_exit_model_only_its_last():
@@ -54,7 +103,7 @@ def test_a_multi_exit_model_gets_every_rule_and_a_single_exit_model_only_its_las
         s.logits, s.distances = s.logits[:, -1:], s.distances[:, -1:]
     single = run(single_sets, exits=(12,))
     assert set(single["systems"]) == {"last exit, declining by confidence", "last exit, declining by distance"}
-    assert "curve" not in single and single["systems"]["last exit, declining by confidence"]["test"]["layers_in_scope"] == 12
+    assert "oracle" not in single and single["systems"]["last exit, declining by confidence"]["test"]["layers_in_scope"] == 12
 
 
 def test_declining_an_in_scope_request_counts_as_a_wrong_answer():
@@ -99,6 +148,32 @@ def test_a_rule_with_no_certified_threshold_runs_every_request_to_the_last_exit(
     confidence = report["systems"]["confidence exit, declining by confidence"]
     assert confidence["setting"] is None
     assert confidence["test"]["layers_in_scope"] == 3 and confidence["test"]["differs_from_last_exit"] == 0.0
+    last = report["systems"]["last exit, declining by confidence"]["test"]
+    assert confidence["test"]["gflops_in_scope"] == last["gflops_in_scope"]  # only the last exit runs, so it costs no more
+
+
+def test_declines_are_split_between_early_exits_and_the_last():
+    # Two exits, four in-scope requests and one out-of-scope. A and B stop early and are declined
+    # there; the last exit would have kept A and answered it right, but would have got B wrong.
+    # C reaches the last exit and is declined there. D stops early and is kept.
+    right, wrong = [2.0, 0.0], [0.0, 2.0]
+    logits = np.array([[right, right], [right, wrong], [right, right], [right, right], [right, right]])
+    distances = np.array([[5.0, 0.5], [5.0, 0.5], [0.0, 5.0], [0.5, 0.5], [0.5, 0.5]])
+    outputs = Outputs(logits, distances, np.array([0, 0, 0, 0, OOS_LABEL]), np.full(5, 8))
+    fitted = Fitted(np.ones(2), np.zeros(2), np.ones(2))
+    report = system(np.array([0, 0, 1, 0, 0]), "distance", "confidence", outputs, fitted.probabilities(outputs), fitted, np.array([6, 12]))
+    assert report["in_scope_declined"] == 0.75
+    assert report["in_scope_declined_early"] == 0.5 and report["in_scope_declined_at_last_exit"] == 0.25
+    assert report["declined_early_but_kept_and_right_at_last_exit"] == 0.25
+
+
+def test_the_oracle_stops_each_request_at_its_first_right_exit_and_never_right_ones_at_the_last():
+    right, wrong = [2.0, 0.0], [0.0, 2.0]
+    logits = np.array([[wrong, right, right], [right, right, right], [wrong, wrong, wrong]])
+    outputs = Outputs(logits, np.zeros((3, 3)), np.zeros(3, dtype=int), np.full(3, 8))
+    result = oracle(outputs, Fitted(np.ones(3), np.zeros(3), np.ones(3)), np.array([4, 8, 12]))
+    assert result["answer_accuracy"] == pytest.approx(2 / 3)
+    assert result["layers"] == pytest.approx((8 + 4 + 12) / 3)
 
 
 def test_far_away_out_of_scope_requests_are_declined_by_distance():
@@ -121,6 +196,15 @@ def test_the_printed_table_shows_each_models_rules_as_mean_and_spread():
     measured = summary["two_stage"]["systems"]["confidence exit, declining by distance"]["test"]["in_scope_accuracy"]
     row = next(line for line in lines if "| confidence exit, declining by distance |" in line)
     assert f"{measured['mean'] * 100:.1f} ± {measured['std'] * 100:.1f}" in row
+
+
+def test_the_promise_table_names_the_rule_that_comes_closest_to_breaking_it():
+    summary = {"two_stage": collect([run(sets_for(seed=s, **LARGE)) for s in range(2)])}
+    lines = promise_table(summary)
+    assert len(lines) == 2 + len(SETS) - 1  # header, rule line, one row per set of test requests
+    shares = {name.split(" exit")[0]: system["test"]["differs_from_last_exit"]["max"] for name, system in summary["two_stage"]["systems"].items() if not name.startswith("last exit")}
+    worst = max(shares, key=shares.get)
+    assert lines[2].startswith(f"| Test requests | two_stage, {worst} rule |") and f"{shares[worst] * 100:.2f}%" in lines[2]
 
 
 def test_numbers_are_rounded_to_significant_figures():

@@ -225,7 +225,7 @@ Calibration is measured on the in-scope test requests, before and after, by the 
 
 **Alternatives.**
 - **No calibration.** The thresholds below would still be certified, but one shared threshold would mean something different at each exit.
-- **Matrix scaling**, which fits a full matrix to the logits. With many classes it overfits: in Guo and others' Table 1 its ECE was 25.49% on CIFAR-100, a 100-class image task. It can also change which intent wins.
+- **Matrix scaling**, which fits a full matrix to the logits. With many classes it overfits: in Guo and others' Table 1 its ECE was 25.49% for ResNet-110 on CIFAR-100, a 100-class image task. It can also change which intent wins.
 
 **Uncertain.** Out-of-scope requests have no right intent, so calibration covers in-scope requests only. Each temperature is fitted on 1,500 requests.
 
@@ -246,9 +246,11 @@ Calibration is measured on the in-scope test requests, before and after, by the 
 - **A learned decision to exit**, as in BERxiT. The authors of HashEE ([Sun and others, 2022](https://aclanthology.org/2022.findings-acl.189/)) found that how hard a request is is itself hard to learn: their learned predictors barely beat always guessing the most common answer.
 - **A threshold per exit**, which would multiply the settings to certify.
 
+**Trade-offs.** Under the gated rule, a request that stops early is never declined there, because its distance is within that exit's limit. So every request it declines reaches the last exit and is declined there just as the last-exit rule would decline it. Its out-of-scope recall can't be higher than the last-exit rule's, and its in-scope declines are a subset of the last-exit rule's.
+
 ## Choosing exit thresholds with a guarantee
 
-**Decision.** Each rule's setting is checked on the certifying half of the validation split. The promise is that, with 95% confidence, at most 1% of in-scope requests get a different answer from the one the model's own last exit would give. The candidate thresholds, 38 of them, run from 0.9999 down to about 0.5, evenly spaced on a log scale of 1 minus the threshold; for patience, from 11 exits in a row down to 1. They are tested in that order, from the most cautious, each with an exact binomial test, and the search stops at the first that fails. The last one to pass is used, and if even the first fails, every request runs to the last exit. This is fixed-sequence testing within Learn then Test ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052), section 2 and Algorithm 1).
+**Decision.** Each rule's setting is checked on the certifying half of the validation split. The promise is that, with 95% confidence, at most 1% of in-scope requests get a different answer from the one the model's own last exit would give. The answer is the intent picked, before any decision to decline, so the promise says nothing about how often a request is declined. The candidate thresholds, 38 of them, run from 0.9999 down to about 0.5, evenly spaced on a log scale of 1 minus the threshold; for patience, from 11 exits in a row down to 1. They are tested in that order, from the most cautious, each with an exact binomial test, and the search stops at the first that fails. The last one to pass is used, and if even the first fails, every request runs to the last exit. This is fixed-sequence testing within Learn then Test ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052), section 2 and Algorithm 1).
 
 **Why.**
 - A threshold picked by eye, or to balance accuracy against speed on the same data, makes no promise about new requests. This one does: if new requests are like the validation ones, the chance that the chosen threshold's true disagreement rate is above 1% is at most 5%.
@@ -258,7 +260,8 @@ Calibration is measured on the in-scope test requests, before and after, by the 
 
 **Alternatives.**
 - **A Bonferroni correction** over all 38 candidates instead of a fixed order, which is more cautious.
-- **Conformal risk control** ([Angelopoulos and others, 2022](https://arxiv.org/abs/2208.02814); [Jazbec and others, 2024](https://arxiv.org/abs/2405.20915)), which promises the rate only on average over validation sets, not with stated confidence.
+- **Conformal risk control** ([Angelopoulos and others, 2022](https://arxiv.org/abs/2208.02814)), which promises the rate only on average over validation sets, not with stated confidence.
+- **The methods of [Jazbec and others (2024)](https://arxiv.org/abs/2405.20915)** for early-exit networks: one promises the rate on average, like conformal risk control, and one with stated confidence, using an upper confidence bound on the risk. On CALM's summarisation model, the second saved more computation than CALM's Learn then Test procedure under the same promise (their Figure 2).
 - **Bounding the loss of accuracy** against the last exit instead of disagreement, which needs labels and lets an early exit that corrects the last one count in its favour.
 
 **Uncertain.**
@@ -292,6 +295,8 @@ Every exit rule is tried with both, except gated confidence, which always declin
 - **in-scope accuracy**: the share of in-scope requests answered with the right intent, where a declined request counts as wrong, as in Larson and others;
 - **out-of-scope recall**: the share of out-of-scope requests declined, as in Larson and others;
 - **the share of right answers** before declining, and the share that differ from the last exit's;
+- **where declines happen**: the share of in-scope requests declined at an early exit and at the last, and how many of the early declines the last exit would have kept and answered right;
+- **the rule that comes closest to breaking the promise** on each set of requests, in its worst seed, which `make evaluate` prints;
 - **layers used and FLOPs** per request, averaged over in-scope and over out-of-scope requests, and how many requests stop at each layer;
 - **for each exit**, as if every request stopped there: accuracy, the calibration measures above, and how well confidence, energy and distance tell in-scope from out-of-scope requests, by AUROC, AUPR with out-of-scope requests as the ones to find, and FPR95.
 

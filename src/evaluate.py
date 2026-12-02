@@ -48,7 +48,8 @@ class Outputs:
         return self.rows(self.labels == OOS_LABEL)
 
 
-def read(path) -> tuple[np.ndarray, dict[str, Outputs]]:
+def read(path) -> tuple[np.ndarray, dict[str, Outputs], str]:
+    """A model's saved outputs: its exits, each set of requests, and its checkpoint's fingerprint."""
     saved = np.load(path)
     sets = {
         name: Outputs(
@@ -59,7 +60,7 @@ def read(path) -> tuple[np.ndarray, dict[str, Outputs]]:
         )
         for name in SETS
     }
-    return saved["exits"], sets
+    return saved["exits"], sets, str(saved["checkpoint_sha256"])
 
 
 @dataclass
@@ -113,16 +114,23 @@ def certify(rule: str, check: Outputs, fitted: Fitted):
     return choose(candidates, disagreements, len(check.labels), config.EPSILON, config.DELTA)
 
 
+def declined_at(decline_by: str, exit_index: np.ndarray, outputs: Outputs, probs: np.ndarray, fitted: Fitted) -> np.ndarray:
+    """Whether each request is declined at the given exit, by its confidence or its distance there."""
+    rows = np.arange(len(exit_index))
+    if decline_by == "confidence":
+        return probs[rows, exit_index].max(axis=1) < fitted.lowest_confidence[exit_index]
+    return outputs.distances[rows, exit_index] > fitted.largest_distance[exit_index]
+
+
 def system(exit_index: np.ndarray, decline_by: str, rule: str, outputs: Outputs, probs: np.ndarray, fitted: Fitted, exits: np.ndarray) -> dict:
     """What a model with an exit rule and a way of declining does on a set of requests, given
-    its calibrated probabilities `probs`."""
-    rows = np.arange(len(exit_index))
+    its calibrated probabilities `probs`. `rule` decides what the computation costs: "last" runs
+    no earlier exit, and "gated" checks the distance at every exit it runs."""
     answer = pick(probs, exit_index)
     prediction = answer.argmax(axis=1)
-    if decline_by == "confidence":
-        declined = answer.max(axis=1) < fitted.lowest_confidence[exit_index]
-    else:
-        declined = outputs.distances[rows, exit_index] > fitted.largest_distance[exit_index]
+    declined = declined_at(decline_by, exit_index, outputs, probs, fitted)
+    final = np.full(len(exit_index), len(exits) - 1)
+    early = exit_index < final
     layers = exits[exit_index]
     if rule == "last":
         checked = np.ones_like(layers)  # the earlier exits never run
@@ -133,6 +141,7 @@ def system(exit_index: np.ndarray, decline_by: str, rule: str, outputs: Outputs,
     in_scope = outputs.labels != OOS_LABEL
     right = prediction == outputs.labels
     last = probs[:, -1].argmax(axis=1)
+    kept_and_right_at_last = (last == outputs.labels) & ~declined_at(decline_by, final, outputs, probs, fitted)
 
     def counts(where) -> list[int]:
         return [int(n) for n in np.bincount(layers[where], minlength=13)[1:]]
@@ -142,6 +151,9 @@ def system(exit_index: np.ndarray, decline_by: str, rule: str, outputs: Outputs,
         "answer_accuracy": float(right[in_scope].mean()),
         "differs_from_last_exit": float((prediction != last)[in_scope].mean()),
         "in_scope_declined": float(declined[in_scope].mean()),
+        "in_scope_declined_early": float((declined & early)[in_scope].mean()),
+        "in_scope_declined_at_last_exit": float((declined & ~early)[in_scope].mean()),
+        "declined_early_but_kept_and_right_at_last_exit": float((declined & early & kept_and_right_at_last)[in_scope].mean()),
         "oos_recall": float(declined[~in_scope].mean()),
         "layers_in_scope": float(layers[in_scope].mean()),
         "layers_out_of_scope": float(layers[~in_scope].mean()),
@@ -194,29 +206,6 @@ def per_exit(test: Outputs, fitted: Fitted, exits: np.ndarray) -> list[dict]:
     return rows
 
 
-def curve(test: Outputs, fitted: Fitted, exits: np.ndarray) -> list[dict]:
-    """The confidence rule at every candidate threshold, on in-scope test requests, for the charts."""
-    inside = test.in_scope
-    probs = fitted.probabilities(inside)
-    last = probs[:, -1].argmax(axis=1)
-    points = []
-    for threshold in config.THRESHOLDS:
-        index = confidence_exits(probs, threshold)
-        prediction = pick(probs, index).argmax(axis=1)
-        layers = exits[index]
-        flops = request_flops(inside.pieces, layers, np.searchsorted(exits, layers, side="right"), 0, probs.shape[2])
-        points.append(
-            {
-                "threshold": float(threshold),
-                "answer_accuracy": float((prediction == inside.labels).mean()),
-                "differs_from_last_exit": float((prediction != last).mean()),
-                "layers": float(layers.mean()),
-                "gflops": float(flops.mean() / 1e9),
-            }
-        )
-    return points
-
-
 def oracle(test: Outputs, fitted: Fitted, exits: np.ndarray) -> dict:
     """An upper bound no real rule can reach: each in-scope request stops at its first right exit."""
     inside = test.in_scope
@@ -237,10 +226,11 @@ def evaluate_run(exits: np.ndarray, sets: dict[str, Outputs], fit_rows, certify_
         for decline_by in ("confidence", "distance"):
             if rule == "gated" and decline_by == "confidence":
                 continue  # the gate already uses the distance
+            cost = rule if setting is not None else "last"  # with no certified setting, only the last exit runs
             systems[f"{rule} exit, declining by {decline_by}"] = {
                 "setting": setting,
                 **{
-                    name: system(rule_exits(rule, setting, probs[name], sets[name].distances, fitted), decline_by, rule, sets[name], probs[name], fitted, exits)
+                    name: system(rule_exits(rule, setting, probs[name], sets[name].distances, fitted), decline_by, cost, sets[name], probs[name], fitted, exits)
                     for name in SETS[1:]
                 },
             }
@@ -251,7 +241,6 @@ def evaluate_run(exits: np.ndarray, sets: dict[str, Outputs], fit_rows, certify_
         "systems": systems,
     }
     if len(exits) > 1:
-        report["curve"] = curve(sets["test"], fitted, exits)
         report["oracle"] = oracle(sets["test"], fitted, exits)
     return report
 
@@ -291,7 +280,7 @@ def evaluate_all(data: Dataset, report=print) -> tuple[dict, dict, dict]:
     """Evaluate every model and seed with saved outputs. Returns the settings used, the summary
     across seeds and every seed's own results."""
     fit_rows, certify_rows = halves(data.val.labels, config.HALVES_SEED)
-    runs, summary = {}, {}
+    runs, summary, evaluated = {}, {}, {}
     for name in config.VARIANTS:
         seeds = [seed for seed in config.SEEDS if outputs_path(name, seed).exists()]
         if not seeds:
@@ -299,11 +288,14 @@ def evaluate_all(data: Dataset, report=print) -> tuple[dict, dict, dict]:
             continue
         runs[name] = {}
         for seed in seeds:
-            exits, sets = read(outputs_path(name, seed))
-            runs[name][str(seed)] = evaluate_run(exits, sets, fit_rows, certify_rows)
+            exits, sets, fingerprint = read(outputs_path(name, seed))
+            runs[name][str(seed)] = {"checkpoint_sha256": fingerprint, **evaluate_run(exits, sets, fit_rows, certify_rows)}
         summary[name] = collect(list(runs[name].values()))
-        report(f"{name}: evaluated {len(seeds)} seed{'s' * (len(seeds) != 1)}")
+        evaluated[name] = seeds
+        missing = [seed for seed in config.SEEDS if seed not in seeds]
+        report(f"{name}: evaluated {len(seeds)} seed{'s' * (len(seeds) != 1)}" + (f"; no outputs yet for seeds {missing}" if missing else ""))
     settings = {
+        "seeds": evaluated,
         "epsilon": config.EPSILON,
         "delta": config.DELTA,
         "keep": config.KEEP,
@@ -357,6 +349,28 @@ def table(summary: dict, split: str = "test") -> list[str]:
     return lines
 
 
+SPLIT_NAMES = {"test": "Test requests", **{f"typos_{rate}": f"Slips in about {rate:.0%} of letters" for rate in config.TYPO_RATES}}
+
+
+def promise_table(summary: dict) -> list[str]:
+    """For each set of requests, the early-exit rule whose answers differ most often from the last
+    exit's in its worst seed. The promise of at most EPSILON covers requests like the validation
+    ones, so only the first row is held to it."""
+    lines = ["| Requests | Rule whose answers differ most | Mean over seeds | Worst seed |", "| --- | --- | ---: | ---: |"]
+    for split, label in SPLIT_NAMES.items():
+        # Declining doesn't change which intent a rule picks, so each exit rule is counted once.
+        candidates = [
+            (results["systems"][system][split]["differs_from_last_exit"], f"{model}, {system.split(' exit')[0]} rule")
+            for model, results in summary.items()
+            for system in results["systems"]
+            if not system.startswith("last exit") and system.endswith("declining by distance")
+        ]
+        if candidates:
+            share, name = max(candidates, key=lambda item: item[0]["max"])
+            lines.append(f"| {label} | {name} | {share['mean'] * 100:.2f}% | {share['max'] * 100:.2f}% |")
+    return lines
+
+
 def main() -> None:
     data = load(fetch(config.CLINC_FULL))
     check_counts(data)
@@ -364,6 +378,8 @@ def main() -> None:
     write(settings, summary, runs)
     print("\nOn the test requests, as the mean ± standard deviation over the seeds:\n")
     print("\n".join(table(summary)))
+    print(f"\nThe promise: at most {config.EPSILON:.0%} of in-scope requests get a different answer from the last exit's, for requests like the validation ones.\n")
+    print("\n".join(promise_table(summary)))
 
 
 if __name__ == "__main__":

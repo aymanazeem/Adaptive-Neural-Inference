@@ -52,13 +52,14 @@ def test_the_chosen_rate_rarely_exceeds_the_promise():
     """Fixed-sequence testing promises that the chosen candidate's true rate exceeds epsilon at most
     a delta share of the time over the draw of the certifying data. Simulate many draws to check."""
     rng = np.random.default_rng(0)
-    true_rates = [0.001, 0.004, 0.007, 0.0095, 0.012, 0.03, 0.1]
+    # The third candidate's true rate sits just above the promise, where the test is hardest pressed.
+    true_rates = [0.001, 0.002, 0.0101, 0.03]
     broken, draws = 0, 2_000
     for _ in range(draws):
         observed = {i: rng.binomial(1500, rate) for i, rate in enumerate(true_rates)}
         chosen = choose(range(len(true_rates)), observed.get, 1500, 0.01, 0.05)
         broken += chosen is not None and true_rates[chosen] > 0.01
-    assert broken / draws <= 0.05
+    assert 0.01 < broken / draws <= 0.05  # close to the limit, so a weaker test would fail it
 
 
 @pytest.mark.parametrize("gated", [False, True])

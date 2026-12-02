@@ -17,33 +17,40 @@ These results come from the standard run: eight kinds of model, each trained fiv
 | Full model | 93.1 ± 0.2% | 89.1 ± 0.5% | 12 | 1.855 |
 | Two-stage model, confidence rule | 90.1 ± 0.3% | 88.8 ± 0.6% | 6.25 ± 0.23 | 0.980 ± 0.036 |
 
-Stopping early cuts the computation to 53% of the full model's, and only 0.41 ± 0.18% of answers differ from the full model's, within the 1% promised. But in-scope accuracy falls by 3 points. The early answers are nearly as often right, 96.1% against 96.4%; the loss comes from declining. The distance limits at the early exits decline 8.1 ± 0.3% of in-scope requests, where the full model declines 5.4 ± 0.2%. At the two-stage model's early exits the distance tells in-scope from out-of-scope requests apart less well than at its last (see the chart of out-of-scope detection below).
+Stopping early cuts the computation to 53% of the full model's, and only 0.41 ± 0.18% of answers differ from the full model's, within the 1% promised. But in-scope accuracy falls by 3.0 points, and nearly all of that comes from declining at the early exits. They decline 3.2 ± 0.4% of in-scope requests, and 3.0 ± 0.4 points of those are requests the full model would have kept and answered right. The requests that run to the last exit are declined there about as often as by the full model: 4.9 ± 0.3% of in-scope requests, against 5.4 ± 0.2%.
 
-**Gating the early exits on the distance removes that cost.** Under the gated rule, also fixed in advance, a request may stop early only where it looks like the training requests. The two-stage model then keeps the full model's in-scope accuracy, 93.1 ± 0.2%, at 52% of its computation (6.19 ± 0.10 layers), and declines slightly fewer out-of-scope requests, 87.5 ± 0.5% against 89.1 ± 0.5%. Declining by confidence instead, after the confidence rule, also keeps in-scope accuracy at the full model's, 93.3 ± 0.2%, but its out-of-scope recall is 81.0 ± 1.4%.
+**Gating the early exits on the distance avoids that cost, largely by construction.** Under the gated rule, also fixed in advance, a request may stop early only where its distance is within that exit's limit, so it is never declined there, and every request it declines is one the full model declines too. The two-stage model then keeps the full model's in-scope accuracy, 93.1 ± 0.2%, at 52% of its computation (6.19 ± 0.10 layers). Its out-of-scope recall can't be higher than the full model's, and is 87.5 ± 0.5% against 89.1 ± 0.5%. The patience rule keeps 92.4 ± 0.2% at 77% of the computation. Declining by confidence instead, after the confidence rule, keeps in-scope accuracy at 93.3 ± 0.2%, the full model's when it declines by confidence, but its out-of-scope recall is 81.0 ± 1.4%.
 
-![Two-stage exits with the gated rule match the full model's in-scope accuracy at about half its computation](docs/charts/trade_off.png)
+![Stopping at the first confident exit halves the computation but costs in-scope accuracy; gated, it keeps the full model's](docs/charts/trade_off.png)
 
 **Shallow models are a strong baseline.** BERT's first 6 layers, fine-tuned on their own, reach 91.7 ± 0.4% at 0.929 GFLOPs, better than the two-stage model's confidence rule at about the same computation, though below the gated rule. Up to 8 layers, a shallow model answers more requests right than either multi-exit model's exit at the same depth: 90.2% at layer 2, against 77.3% for the joint model and 59.0% for the two-stage model. At 10 layers the three are within 0.3 points of each other.
 
-**Training all exits together helps the early ones and costs a little at the last.** The joint model's exits are right 85.5% of the time at layer 3, against 66.2% for exits added to the frozen full model, but its last exit is right 95.8% of the time, against 96.4%. With the confidence rule it stops sooner, after 5.20 ± 0.50 layers, at 91.6 ± 0.3% in-scope accuracy.
+**Training all exits together helps exits 2 to 9 and costs a little at the last.** The joint model's exits are right 85.5% of the time at layer 3, against 66.2% for exits added to the frozen full model. At layer 1 it is right 20.5% of the time, against 30.4%, and at its last exit 95.8%, against 96.4%. With the confidence rule it stops sooner, after 5.20 ± 0.50 layers, at 91.6 ± 0.3% in-scope accuracy.
 
-![Training all exits together makes the early exits far more accurate](docs/charts/exits.png)
+![Training all exits together makes exits 2 to 9 more accurate](docs/charts/exits.png)
 
-**Hard and unfamiliar requests run deepest.** Under the comparison fixed in advance, 91% of out-of-scope requests and 69% of wrongly answered in-scope requests run all 12 layers, against 8% of rightly answered ones.
+**Hard and unfamiliar requests run deepest.** Under the comparison fixed in advance, 91% of out-of-scope requests and 69% of the in-scope requests answered wrong, before any declining, run all 12 layers, against 8% of those answered right.
 
 ![Out-of-scope and wrongly answered requests run deepest](docs/charts/stopping.png)
 
-**Harder requests get more computation, but the promise doesn't cover them.** With typing slips in about 5%, 10% and 20% of letters, the two-stage model's confidence rule uses 8.27, 9.57 and 10.90 layers on average, against 6.25 on clean requests, and every model's accuracy falls: the full model gets 83.2%, 69.8% and 44.2% of in-scope requests right. The 1% promise was made for requests like the validation ones, and with 20% of letters slipped the share of answers that differ from the last exit's reaches 1.71% for one seed of the two-stage model.
+**Harder requests get more computation, and the promise doesn't cover them.** With typing slips in about 5%, 10% and 20% of letters, the two-stage model's confidence rule uses 8.27, 9.57 and 10.90 layers on average, against 6.25 on clean requests, and every model's in-scope accuracy falls: the full model's to 72.5%, 54.6% and 27.5%. The 1% promise was made for requests like the validation ones, and with slips some rules break it. For each set of requests, `make evaluate` names the rule whose answers differ most often from its last exit's:
+
+| Requests | Rule whose answers differ most | Mean over seeds | Worst seed |
+| --- | --- | ---: | ---: |
+| Test requests | joint, confidence rule | 0.56% | 0.78% |
+| Slips in about 5% of letters | joint, patience rule | 1.40% | 1.64% |
+| Slips in about 10% of letters | joint, patience rule | 1.88% | 2.58% |
+| Slips in about 20% of letters | joint, patience rule | 2.45% | 2.82% |
 
 ![With more typing slips the early exits use more layers, and every model's accuracy falls](docs/charts/typos.png)
 
-**Almost every exit was underconfident, and temperature scaling fixes it.** Every fitted temperature is below 1, which means the exit's probabilities were too cautious, except at the two-stage model's 10th and 11th exits, where they lie close to 1, up to 1.07. Scaling cuts the calibration error at every exit, from as much as 54% to at most 9.0%; for the full model, from 1.83% to 0.83%.
+**Almost every exit was underconfident, and temperature scaling reduces the error.** Every fitted temperature is below 1, which means the exit's probabilities were too cautious, except at the two-stage model's 10th and 11th exits, where they lie close to 1, up to 1.07. On average over the seeds, scaling reduces the calibration error at every exit, from as much as 54% to at most 9.0%. The first exits stay poorly calibrated, though: from 3.6% to 7.7% after scaling for the two-stage model's first three, and from 4.2% to 9.0% for the joint model's first five. For the full model the error falls from 1.83% to 0.83%, or to 1.46% measured with bins that each hold the same number of answers, which are less biased.
 
-![Temperature scaling cuts every exit's calibration error](docs/charts/calibration.png)
+![Temperature scaling reduces every exit's calibration error](docs/charts/calibration.png)
 
-**The distance spots out-of-scope requests better than confidence.** At the full model's last exit, its AUROC is 97.7 ± 0.1%, against 96.1 ± 0.1% for confidence, close to the 97.3% that [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) report for BERT-base (Table 2). Its AUROC passes 95% from layer 3 in the joint model, but only from layer 10 in the two-stage model.
+**At the last exit the distance spots out-of-scope requests better than confidence.** At the full model's last exit, its AUROC is 97.7 ± 0.1%, against 96.1 ± 0.1% for confidence, close to the 97.3% that [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) report for BERT-base (Table 2). Its AUROC passes 95% from layer 3 in the joint model, but only from layer 10 in the two-stage model, and at the two-stage model's exits 6 to 9 confidence does better than the distance.
 
-![The distance separates out-of-scope requests better than confidence](docs/charts/out_of_scope.png)
+![At the last exit the distance separates out-of-scope requests better than confidence](docs/charts/out_of_scope.png)
 
 **There is room for better exit rules.** If every in-scope request could stop at the first exit that answers it right, the two-stage model would need 2.71 ± 0.03 layers on average and get 98.3 ± 0.1% right. No real rule can know that in advance, but the gap to 6.25 layers shows how much a better rule could save.
 
@@ -129,7 +136,7 @@ The evaluation reads the saved outputs and never runs a model again. It chooses 
 
 - **Calibration.** A model's confidence, the probability it gives its top intent, should mean what it says: of the answers it gives with 90% confidence, about 90% should be right. Each exit gets a temperature, a number its scores are divided by ([Guo and others, 2017](https://arxiv.org/abs/1706.04599)), fitted on the first half so that its confidence matches its accuracy. This never changes which intent an exit picks.
 - **Exit rules.** The confidence rule stops a request at the first exit whose confidence reaches a threshold. The patience rule stops once several exits in a row agree. The gated rule is the confidence rule, except that an exit may only answer a request that looks like the training requests by its Mahalanobis distance. The last-exit rule runs every request through every layer, as the baseline.
-- **A guaranteed threshold.** Each rule uses the most aggressive threshold that passes a statistical test on the second half: with 95% confidence, at most 1% of in-scope requests get a different answer from the one the last exit would give ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052)). The promise holds for requests like the validation ones.
+- **A guaranteed threshold.** Each rule uses the most aggressive threshold that passes a statistical test on the second half: with 95% confidence, at most 1% of in-scope requests get a different answer from the one the last exit would give ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052)). The answer here is the intent picked, before any decision to decline. The promise holds for requests like the validation ones.
 - **Declining.** Where a request stops, it is declined as out of scope if its confidence is lower, or in the second version its distance larger, than 95% of the first half's in-scope requests manage at that exit. So about 5% of in-scope requests are declined by design, and no out-of-scope request informs any limit.
 
 On the test requests and their typo copies, it then measures:
@@ -183,6 +190,14 @@ Guo, C., Pleiss, G., Sun, Y. and Weinberger, K. Q. (2017), "On Calibration of Mo
 Angelopoulos, A. N., Bates, S., Candès, E. J., Jordan, M. I. and Lei, L. (2021), "Learn then Test: Calibrating Predictive Algorithms to Achieve Risk Control", [arxiv.org/abs/2110.01052](https://arxiv.org/abs/2110.01052).
 
 Podolskiy, A., Lipin, D., Bout, A., Artemova, E. and Piontkovskaya, I. (2021), "Revisiting Mahalanobis Distance for Transformer-Based Out-of-Domain Detection", AAAI 2021, [arxiv.org/abs/2101.03778](https://arxiv.org/abs/2101.03778).
+
+Hendrycks, D. and Gimpel, K. (2017), "A Baseline for Detecting Misclassified and Out-of-Distribution Examples in Neural Networks", ICLR 2017, [arxiv.org/abs/1610.02136](https://arxiv.org/abs/1610.02136).
+
+Liu, W., Wang, X., Owens, J. and Li, Y. (2020), "Energy-based Out-of-distribution Detection", NeurIPS 2020, [arxiv.org/abs/2010.03759](https://arxiv.org/abs/2010.03759).
+
+Roelofs, R., Cain, N., Shlens, J. and Mozer, M. C. (2022), "Mitigating Bias in Calibration Error Estimation", AISTATS 2022, [arxiv.org/abs/2012.08668](https://arxiv.org/abs/2012.08668).
+
+Schwartz, R., Stanovsky, G., Swayamdipta, S., Dodge, J. and Smith, N. A. (2020), "The Right Tool for the Job: Matching Model and Instance Complexities", ACL 2020, [aclanthology.org/2020.acl-main.593](https://aclanthology.org/2020.acl-main.593/).
 
 Built with PyTorch 2.15, Hugging Face's tokenizers and safetensors libraries for the tokeniser and the weights file, and matplotlib for the charts. Hugging Face's transformers library is used only by the tests, as the reference my network is checked against. `requirements.txt` pins every version.
 

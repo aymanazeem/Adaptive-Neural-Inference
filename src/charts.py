@@ -63,13 +63,15 @@ def trade_off(summary: dict, path) -> tuple[str, list]:
     axes.set_xlabel("Computation per in-scope request (GFLOPs, billions of floating-point operations)")
     axes.set_ylabel("In-scope accuracy (%)")
     axes.legend(fontsize=8, loc="lower right")
+    fixed = point(summary, "two_stage", f"confidence exit, {DECLINE}")
     gated = point(summary, "two_stage", f"gated exit, {DECLINE}")
     title = (
-        f"Two-stage exits with the gated rule reach {gated[2]:.1f}% in-scope accuracy at {gated[0] / x:.0%} of the full "
-        f"model's computation, against {y:.1f}% for the full model (test requests, declining by distance)"
+        f"Stopping at the first confident exit cuts the two-stage model's computation to {fixed[0] / x:.0%} of the full model's "
+        f"but costs {y - fixed[2]:.1f} points of in-scope accuracy; gated, it keeps {gated[2]:.1f}% at {gated[0] / x:.0%} "
+        f"(test requests, declining by distance)"
     )
     finish(figure, axes, title, path)
-    return title, []
+    return title, [(fixed[2] < y, "the confidence rule costs in-scope accuracy"), (round(gated[2], 1) >= round(y, 1), "the gated rule keeps the full model's in-scope accuracy")]
 
 
 def exits(summary: dict, path) -> tuple[str, list]:
@@ -88,12 +90,16 @@ def exits(summary: dict, path) -> tuple[str, list]:
     axes.set_xticks(range(1, 13))
     axes.legend(fontsize=8, loc="lower right")
     joint, two = accuracy["joint"], accuracy["two_stage"]
+    better = [layer for layer, (a, b) in enumerate(zip(joint, two), start=1) if a > b]
+    run = [better[0]] if better else []
+    while run and run[-1] + 1 in better:
+        run.append(run[-1] + 1)
     title = (
-        f"Training all exits together makes the early ones far better ({joint[2]:.0f}% against {two[2]:.0f}% right at layer 3) "
-        f"but costs a little at the last ({joint[-1]:.1f}% against {two[-1]:.1f}%)"
-    )
+        f"Training all exits together makes exits {run[0]} to {run[-1]} more accurate ({joint[2]:.0f}% against {two[2]:.0f}% right "
+        f"at layer 3) but costs a little at the last ({joint[-1]:.1f}% against {two[-1]:.1f}%)"
+    ) if run else "Training all exits together makes no exit more accurate"
     finish(figure, axes, title, path)
-    return title, [(joint[2] > two[2], "the joint model's exit at layer 3 is more accurate"), (joint[-1] < two[-1], "the joint model's last exit is less accurate")]
+    return title, [(len(run) >= 2 and 3 in run, "the joint model's exits are more accurate over a run of layers that includes 3"), (joint[-1] < two[-1], "the joint model's last exit is less accurate")]
 
 
 def calibration(summary: dict, path) -> tuple[str, list]:
@@ -109,11 +115,17 @@ def calibration(summary: dict, path) -> tuple[str, list]:
         axes.plot(layers, b, "--", marker="o", color=COLOURS[model], alpha=0.5, label=f"{NAMES[model]} model, before")
         axes.plot(layers, a, "-", marker="o", color=COLOURS[model], label=f"{NAMES[model]} model, after")
     axes.set_yscale("log")
+    ticks = [0.5, 1, 2, 5, 10, 20, 50]
+    axes.set_yticks(ticks, [f"{t:g}%" for t in ticks])
+    axes.minorticks_off()
     axes.set_xlabel("Layer the exit reads")
-    axes.set_ylabel("Expected calibration error (%, log scale)")
+    axes.set_ylabel("Expected calibration error (log scale)")
     axes.set_xticks(range(1, 13))
     axes.legend(fontsize=8)
-    title = f"Temperature scaling cuts every exit's calibration error, from as much as {max(before):.0f}% to at most {max(after):.1f}% (in-scope test requests, 15 bins)"
+    title = (
+        f"On average over the seeds, temperature scaling reduces every exit's calibration error, from as much as "
+        f"{max(before):.0f}% to at most {max(after):.1f}% (in-scope test requests, 15 equal-width bins)"
+    )
     finish(figure, axes, title, path)
     return title, [(all(a < b for a, b in zip(after, before)), "temperature scaling lowers every exit's calibration error")]
 
@@ -123,7 +135,7 @@ def stopping(summary: dict, path) -> tuple[str, list]:
     figure, axes = plt.subplots(figsize=(8, 5))
     counts = measured(summary, "two_stage", f"confidence exit, {DECLINE}")["exit_layers"]
     layers = list(range(1, 13))
-    groups = (("in_scope_right", "In scope, answered right", "#2ca02c"), ("in_scope_wrong", "In scope, answered wrong", "#ff7f0e"), ("out_of_scope", "Out of scope", "#9467bd"))
+    groups = (("in_scope_right", "In scope, right before declining", "#2ca02c"), ("in_scope_wrong", "In scope, wrong before declining", "#ff7f0e"), ("out_of_scope", "Out of scope", "#9467bd"))
     shares = {}
     width = 0.27
     for i, (key, label, colour) in enumerate(groups):
@@ -137,8 +149,8 @@ def stopping(summary: dict, path) -> tuple[str, list]:
     axes.legend(fontsize=8)
     title = (
         f"Unfamiliar and hard requests run deepest: {shares['out_of_scope'][-1]:.0f}% of out-of-scope requests and "
-        f"{shares['in_scope_wrong'][-1]:.0f}% of wrongly answered ones reach layer 12, against {shares['in_scope_right'][-1]:.0f}% "
-        f"of rightly answered ones (two-stage model, confidence rule)"
+        f"{shares['in_scope_wrong'][-1]:.0f}% of the in-scope requests answered wrong reach layer 12, against "
+        f"{shares['in_scope_right'][-1]:.0f}% of those answered right (two-stage model, confidence rule, before declining)"
     )
     finish(figure, axes, title, path)
     right = shares["in_scope_right"][-1]
@@ -194,12 +206,17 @@ def out_of_scope(summary: dict, path) -> tuple[str, list]:
     axes.set_xticks(range(1, 13))
     axes.legend(fontsize=8, loc="lower right")
     last = summary["full"]["per_exit"][0]["auroc"]
+    rows = summary["two_stage"]["per_exit"]
+    confidence_wins = [int(mean(r["layer"])) for r in rows if mean(r["auroc"]["confidence"]) > mean(r["auroc"]["distance"])]
     title = (
-        f"The Mahalanobis distance tells out-of-scope requests apart better than confidence: at the full model's last "
-        f"exit its AUROC is {100 * mean(last['distance']):.1f}%, against {100 * mean(last['confidence']):.1f}%"
-    )
+        f"At the last exit the Mahalanobis distance spots out-of-scope requests better than confidence (AUROC "
+        f"{100 * mean(last['distance']):.1f}% against {100 * mean(last['confidence']):.1f}%), but at the two-stage model's "
+        f"exits {confidence_wins[0]} to {confidence_wins[-1]} confidence does better"
+    ) if confidence_wins else "The Mahalanobis distance spots out-of-scope requests better than confidence at every exit"
+    contiguous = confidence_wins == list(range(confidence_wins[0], confidence_wins[-1] + 1)) if confidence_wins else True
+    claims = [(mean(last["distance"]) > mean(last["confidence"]), "the distance's AUROC is higher at the full model's last exit"), (contiguous, "the exits where confidence does better form one run")]
     finish(figure, axes, title, path)
-    return title, [(mean(last["distance"]) > mean(last["confidence"]), "the distance's AUROC is higher at the full model's last exit")]
+    return title, claims
 
 
 CHARTS = {"trade_off": trade_off, "exits": exits, "calibration": calibration, "stopping": stopping, "typos": typos, "out_of_scope": out_of_scope}
