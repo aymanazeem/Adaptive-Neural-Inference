@@ -146,3 +146,24 @@ MAHALANOBIS_RIDGE = 1e-6
 # the seed that picks the slips, the same for every model.
 TYPO_RATES = (0.05, 0.1, 0.2)
 TYPO_SEED = 0
+
+# The evaluation's summary, which the README and charts read, is committed, and so are the charts.
+RESULTS_DIR = ROOT / "results"
+CHARTS_DIR = ROOT / "docs" / "charts"
+
+# The promise an exit threshold must keep: an early answer differs from the last exit's on at
+# most EPSILON of in-scope requests, shown with confidence 1 - DELTA on the certifying half of
+# the validation split (Learn then Test with fixed-sequence testing; Angelopoulos and others, 2021).
+EPSILON = 0.01
+DELTA = 0.05
+
+# Candidate confidence thresholds, tried from the most cautious, 0.9999, to the most aggressive,
+# about 0.5, in steps evenly spaced on a log scale of 1 minus the threshold.
+THRESHOLDS = tuple(1 - 10 ** (-4 + k / 10) for k in range(38))
+
+# Each exit accepts the requests that score at least as well as this share of the in-scope
+# requests in the fitting half of the validation split, and declines the rest as out of scope.
+KEEP = 0.95
+
+# Calibration error uses 15 bins, as in Guo and others (2017).
+ECE_BINS = 15

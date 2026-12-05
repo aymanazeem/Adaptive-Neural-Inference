@@ -7,6 +7,7 @@ dimensions are. Requests unlike anything in training tend to lie far from every 
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from src import config
@@ -46,3 +47,57 @@ def mahalanobis(vectors: torch.Tensor, gaussians: Gaussians) -> torch.Tensor:
     z = vectors.float() @ gaussians.whiten
     centres = gaussians.means @ gaussians.whiten
     return torch.cdist(z, centres, compute_mode="donot_use_mm_for_euclid_dist").square().min(dim=1).values
+
+
+# The measures below compare scores for in-scope and out-of-scope requests. Every score is
+# oriented so that a higher value means the request looks more in scope.
+
+
+def energy(logits: np.ndarray) -> np.ndarray:
+    """Minus the energy score of Liu and others (2020, https://arxiv.org/abs/2010.03759): the log
+    of the summed exponentials of the logits."""
+    top = logits.max(axis=-1)
+    return top + np.log(np.exp(logits - top[..., None]).sum(axis=-1))
+
+
+def _average_ranks(values: np.ndarray) -> np.ndarray:
+    order = np.argsort(values, kind="mergesort")
+    ranks = np.empty(len(values))
+    ranks[order] = np.arange(1, len(values) + 1)
+    _, groups, sizes = np.unique(values, return_inverse=True, return_counts=True)
+    return (np.bincount(groups, weights=ranks) / sizes)[groups]
+
+
+def auroc(in_scope: np.ndarray, out_of_scope: np.ndarray) -> float:
+    """The area under the ROC curve: the chance that a random in-scope request scores higher than a
+    random out-of-scope one, with ties counting half. 1 is perfect separation, 0.5 is guessing."""
+    ranks = _average_ranks(np.concatenate([in_scope, out_of_scope]))
+    n_in, n_out = len(in_scope), len(out_of_scope)
+    return float((ranks[:n_in].sum() - n_in * (n_in + 1) / 2) / (n_in * n_out))
+
+
+def aupr_out(in_scope: np.ndarray, out_of_scope: np.ndarray) -> float:
+    """Average precision at finding out-of-scope requests, ranking them by how out of scope they look.
+    It depends on the share of out-of-scope requests, here 1,000 in 5,500 on the test split."""
+    scores = -np.concatenate([in_scope, out_of_scope])
+    positive = np.concatenate([np.zeros(len(in_scope)), np.ones(len(out_of_scope))])
+    order = np.argsort(-scores, kind="mergesort")
+    scores, positive = scores[order], positive[order]
+    last_of_tie = np.r_[np.diff(scores) != 0, True]
+    true_positives = np.cumsum(positive)[last_of_tie]
+    flagged = np.cumsum(np.ones_like(positive))[last_of_tie]
+    precision = true_positives / flagged
+    recall = true_positives / true_positives[-1]
+    return float(np.sum(np.diff(np.r_[0.0, recall]) * precision))
+
+
+def keep_threshold(in_scope: np.ndarray, keep: float) -> float:
+    """The highest score threshold that still accepts at least `keep` of the given in-scope requests."""
+    ordered = np.sort(in_scope)
+    return float(ordered[int(np.floor((1.0 - keep) * len(ordered)))])
+
+
+def accepted_at(in_scope: np.ndarray, out_of_scope: np.ndarray, keep: float = 0.95) -> float:
+    """The share of out-of-scope requests still accepted when the threshold keeps `keep` of in-scope
+    ones: FPR95 for keep = 0.95, with in-scope requests as the positives."""
+    return float((out_of_scope >= keep_threshold(in_scope, keep)).mean())
