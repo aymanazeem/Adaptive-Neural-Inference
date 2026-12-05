@@ -261,7 +261,7 @@ Calibration is measured on the in-scope test requests, before and after, by the 
 **Alternatives.**
 - **A Bonferroni correction** over all 38 candidates instead of a fixed order: each is tested at a 38th of the 5% allowed, so that the chance of passing any unsafe one stays at most 5%. It needs no order, but is more cautious.
 - **Conformal risk control** ([Angelopoulos and others, 2022](https://arxiv.org/abs/2208.02814)), which promises the rate only on average over validation sets, not with stated confidence.
-- **The methods of [Jazbec and others (2024)](https://arxiv.org/abs/2405.20915)** for early-exit networks: one promises the rate on average, like conformal risk control, and one with stated confidence, using an upper confidence bound on the risk. On CALM's summarisation model, the second saved more computation than CALM's Learn then Test procedure under the same promise (their Figure 2). The first needs the average risk to fall as the threshold rises (their Proposition 1), which fixed-sequence testing doesn't need.
+- **The methods of [Jazbec and others (2024)](https://arxiv.org/abs/2405.20915)** for early-exit networks: one promises the rate on average, like conformal risk control, and one with stated confidence, using an upper confidence bound on the risk. On CALM's summarisation model, the second saved more computation than CALM's Learn then Test procedure under the same promise (their Figure 2). Both need the average risk to fall as the threshold rises (their Propositions 1 and 2), which fixed-sequence testing doesn't need.
 - **Bounding the loss of accuracy** against the last exit instead of disagreement, which needs labels and lets an early exit that corrects the last one count in its favour.
 
 **Uncertain.**

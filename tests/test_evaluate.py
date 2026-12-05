@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from src.data import OOS_LABEL
-from src.evaluate import SETS, Fitted, Outputs, collect, evaluate_run, oracle, promise_table, rounded, system, table
+from src.evaluate import SETS, Fitted, Outputs, collect, evaluate_run, fit, oracle, promise_table, rounded, system, table
 from src.flops import request_flops
 
 
@@ -166,9 +166,19 @@ def test_each_exits_scores_point_the_right_way():
     for row in report["per_exit"]:
         assert row["auroc"]["distance"] > 0.9 and row["oos_recall"]["distance"] > 0.9  # out-of-scope requests lie far away
         assert row["auroc"]["confidence"] > 0.5 and row["ece_after"] <= row["ece_before"] + 0.02
+        assert row["ece_before"] != row["ece_after"] and row["ece_equal_mass_before"] != row["ece_equal_mass_after"]  # before means unscaled
     accuracy = [row["accuracy"] for row in report["per_exit"]]
     assert accuracy == sorted(accuracy) and accuracy[0] < 0.9 < accuracy[-1]  # each exit's own answers, surer with depth
     assert all(t != 1.0 for t in report["fitted"]["temperatures"])
+
+
+def test_the_declining_limits_keep_the_asked_share_of_the_fitting_half():
+    outputs = synthetic(per_class=200, spread=0.5).in_scope  # unsaturated, so no ties sit at a limit
+    fitted = fit(outputs, 0.95)
+    assert all(t != 1.0 for t in fitted.temperatures)
+    kept = (fitted.probabilities(outputs).max(axis=2) >= fitted.lowest_confidence).mean(axis=0)
+    within = (outputs.distances <= fitted.largest_distance).mean(axis=0)
+    assert np.all((0.95 <= kept) & (kept < 0.96)) and np.all((0.95 <= within) & (within < 0.96))
 
 
 def test_only_in_scope_requests_count_towards_the_promise():
