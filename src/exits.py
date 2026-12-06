@@ -76,12 +76,19 @@ def choose(candidates, disagreements, n: int, epsilon: float, delta: float):
     return chosen
 
 
+def nearest_distance(centres: torch.Tensor, whiten: torch.Tensor, cls: torch.Tensor) -> torch.Tensor:
+    """Each row's squared Mahalanobis distance to the nearest intent, given the whitened centres
+    (classes, hidden) and whitening matrix of one exit, summed from differences as in `ood`."""
+    return ((centres[None] - (cls @ whiten)[:, None]) ** 2).sum(dim=-1).min(dim=-1).values
+
+
 @dataclass
 class ConfidenceStop:
     """The confidence rule, optionally gated, for a model running one layer at a time.
 
     It sees one exit at a time, as `MultiExitModel.run_until` asks, and makes the same decision
-    as `confidence_exits` or `gated_exits` would on that exit's saved outputs."""
+    as `confidence_exits` or `gated_exits` would on that exit's saved outputs. `batch` makes it
+    for every request of a batch at once."""
 
     temperatures: torch.Tensor  # (exits,)
     threshold: float
@@ -94,8 +101,32 @@ class ConfidenceStop:
         self.centres = None if self.gates is None else self.means @ self.whiten
 
     def __call__(self, position: int, logits: torch.Tensor, cls: torch.Tensor) -> bool:
-        confident = torch.softmax(logits[0] / self.temperatures[position], dim=-1).max() >= self.threshold
+        return bool(self.batch(position, logits, cls)[0])
+
+    def batch(self, position: int, logits: torch.Tensor, cls: torch.Tensor) -> torch.Tensor:
+        confident = torch.softmax(logits / self.temperatures[position], dim=-1).max(dim=-1).values >= self.threshold
         if self.gates is None:
-            return bool(confident)
-        distance = ((self.centres[position] - cls[0] @ self.whiten[position]) ** 2).sum(dim=-1).min()
-        return bool(confident & (distance <= self.gates[position]))
+            return confident
+        return confident & (nearest_distance(self.centres[position], self.whiten[position], cls) <= self.gates[position])
+
+
+@dataclass
+class Decline:
+    """Whether the exit that answered declines requests as out of scope, by their calibrated
+    confidence or their Mahalanobis distance there, with the limits fitted on validation data: the
+    same decision the evaluation's `declined_at` makes on saved outputs, one exit at a time."""
+
+    by: str  # "confidence" or "distance"
+    temperatures: torch.Tensor  # (exits,)
+    lowest_confidence: torch.Tensor  # (exits,)
+    largest_distance: torch.Tensor  # (exits,)
+    means: torch.Tensor  # (exits, classes, hidden)
+    whiten: torch.Tensor  # (exits, hidden, hidden)
+
+    def __post_init__(self):
+        self.centres = self.means @ self.whiten
+
+    def __call__(self, position: int, logits: torch.Tensor, cls: torch.Tensor) -> torch.Tensor:
+        if self.by == "confidence":
+            return torch.softmax(logits / self.temperatures[position], dim=-1).max(dim=-1).values < self.lowest_confidence[position]
+        return nearest_distance(self.centres[position], self.whiten[position], cls) > self.largest_distance[position]
