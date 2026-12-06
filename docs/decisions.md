@@ -311,3 +311,34 @@ Results are reported as the mean and spread across the five seeds. `make evaluat
 
 **Uncertain.** One fixed split, with 4,500 in-scope and 1,000 out-of-scope test requests, limits how small a difference can be told from chance. The spread across seeds shows how much training varies, not how much the test sample does.
 
+## Timing the models
+
+**Decision.** `make benchmark` times eleven systems on this MacBook Pro, every one declining by distance with the settings the evaluation chose for its seed:
+- the full model;
+- the two-stage model checking every exit's confidence but never stopping early, which gives exactly the full model's answers;
+- the two-stage and joint models with the confidence and gated rules;
+- the five shallow models.
+
+For each of the five seeds, on the CPU with 8 threads and on Apple's GPU through PyTorch's MPS backend, both in 32-bit floating point, it times a fixed sample of 1,000 test requests, 818 in scope and 182 out of scope, in the test split's mix:
+- **one at a time**: from the request's word pieces on the CPU to its intent and decision back on the CPU, after 50 untimed requests, in 3 rounds whose order of systems rotates;
+- **in batches of 64**, in the sample's order, with each request dropped from its batch once its exit rule accepts it, timed in the same rotating rounds. The batches shrink to sizes not seen before, and Apple's GPU compiles its code for each new shape the first time, so every system first makes one untimed pass over the sample in batches. A batched pass is short, so a passing disturbance moves it a lot; each seed's figure is the middle of its three rounds.
+
+It checks every decision made while timing against the evaluation's decision for the same request, and records the machine, the operating system, the Python and PyTorch versions, the threads, the power source, the load and the idle processor time, before and after each device's timings. It refuses to start on battery power or with less than 70% of processor time idle.
+
+**Why.**
+- FLOPs count arithmetic, but not the cost of checking an exit, of Python running each layer, or of the device waiting for each decision. In HashEE's measurements, FastBERT's 3.5-fold saving in FLOPs gave 2.0 times the throughput ([Sun and others, 2022](https://aclanthology.org/2022.findings-acl.189/), Table 5). Only time shows what a reader would feel.
+- One request at a time is how an assistant answers its users. DeeBERT, PABEE and The Right Tool for the Job timed at that batch size too, on server GPUs.
+- Batches use the hardware better. A batch shrinks as requests exit, but every layer still runs on all the requests left, so early exits may save less there.
+- The system that checks every exit but never stops shows what the checks cost on their own: the difference between its time and the full model's.
+- Checking the decisions shows that the system timed is the system evaluated.
+- Rotating the order spreads slow changes in the machine's speed, from heat or background work, evenly over the systems.
+- macOS counts many briefly runnable threads in its load average, so on a quiet Mac the load can stay well above the number of busy cores; idle processor time is the better guide.
+
+**Alternatives.**
+- **PyTorch's `torch.utils.benchmark.Timer`**, which repeats one fixed statement many times. An early exit's work changes from request to request, so I time each request myself; reading the answer back as a number waits for the device to finish.
+- **Timing whole passes** over the sample, which would hide the spread between requests.
+- **Half precision on the GPU**, which is faster but changes the answers, so the evaluation's numbers would no longer hold.
+- **Compiling the model** with `torch.compile`, which could cut Python's overhead; I list it in [docs/future_work.md](future_work.md).
+
+**Uncertain.** The timings hold only for this machine, its software versions and its background work, which the results record. Cursor, which I work in, runs alongside, and so does the machine's security software; rotating the order spreads their effect, but can't remove it.
+
