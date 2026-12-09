@@ -11,7 +11,8 @@ def best_device() -> torch.device:
 
 
 def seed_everything(seed: int) -> None:
-    """Seed Python's and PyTorch's generators, which also seeds Apple's GPU. Even so, some GPU
-    operations are not exactly repeatable, so results are compared across several seeds."""
+    """Seed Python's and PyTorch's generators, which also seeds Apple's GPU. Even so, PyTorch lists
+    some GPU operations as not exactly repeatable (https://docs.pytorch.org/docs/2.15/generated/torch.use_deterministic_algorithms.html),
+    so results are compared across several seeds."""
     random.seed(seed)
     torch.manual_seed(seed)
