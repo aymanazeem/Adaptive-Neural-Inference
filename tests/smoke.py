@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from src import charts, config, evaluate, predict, train
+from src import benchmark, charts, config, evaluate, predict, train
 from src.data import load
 from src.tokens import load_tokenizer
 from tests.helpers import SAMPLE, build_tokenizer, save_tiny_bert, twelve_layers
@@ -25,8 +25,9 @@ def run_smoke(folder: Path, report=print) -> None:
     tokenizer = load_tokenizer(build_tokenizer(folder), config.MAX_PIECES)
     _, weights = save_tiny_bert(folder, shape)
     names, seeds = list(config.VARIANTS), [0]
-    kept = config.CHECKPOINTS_DIR, config.RESULTS_DIR
+    kept = config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS
     config.CHECKPOINTS_DIR, config.RESULTS_DIR = folder / "checkpoints", folder / "results"
+    config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS = 6, 1, 1, 1
     try:
         train.run(names, seeds, data, tokenizer, weights, shape, CPU, report=report)
         predict.run(names, seeds, data, tokenizer, CPU, report=report)
@@ -44,9 +45,14 @@ def run_smoke(folder: Path, report=print) -> None:
         # A toy run's numbers mean nothing, so the claims behind the real charts' titles aren't checked.
         charts.draw_all(summary, folder / "charts", check=False, report=lambda _: None)
         assert all((folder / "charts" / f"{name}.png").exists() for name in charts.CHARTS)
+        threads = torch.get_num_threads()
+        # A toy run's timings mean nothing either, so a busy machine or battery power doesn't stop it.
+        timed = benchmark.benchmark(data, tokenizer, seeds, ["cpu"], anyway=True, report=lambda _: None)
+        torch.set_num_threads(threads)
+        assert all(entry["cpu"]["summary"]["lowest_agreement_with_evaluation"] == 1.0 for entry in timed["systems"].values())
     finally:
-        config.CHECKPOINTS_DIR, config.RESULTS_DIR = kept
-    report("Smoke run passed: every model trained, saved its outputs, was evaluated and charted, and a second run redid nothing.")
+        config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS = kept
+    report("Smoke run passed: every model trained, saved its outputs, was evaluated, charted and timed, and a second run redid nothing.")
 
 
 def main() -> None:

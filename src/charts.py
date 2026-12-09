@@ -219,16 +219,79 @@ def out_of_scope(summary: dict, path) -> tuple[str, list]:
     return title, claims
 
 
+DEVICES = {"cpu": "CPU, 8 threads", "mps": "Apple's GPU"}
+
+
+def latency(summary: dict, timings: dict, path) -> tuple[str, list]:
+    """In-scope accuracy against the measured time per request, one request at a time, per device."""
+    devices = [device for device in DEVICES if device in timings["settings"]["devices"]]
+    figure, panels = plt.subplots(1, len(devices), figsize=(5.5 * len(devices), 4.8), squeeze=False)
+    systems = timings["systems"]
+
+    def time_of(label, device):
+        s = systems[label][device]["summary"]["mean_ms"]
+        return s["mean"], s["std"]
+
+    def accuracy_of(label):
+        model, system = label.split(", ", 1)
+        if system.startswith("every exit checked"):
+            system = f"last exit, {DECLINE}"
+        m = measured(summary, model, system)["in_scope_accuracy"]
+        return 100 * mean(m), 100 * spread(m)
+
+    for axes, device in zip(panels[0], devices):
+        x, dx = time_of(f"full, last exit, {DECLINE}", device)
+        y, dy = accuracy_of(f"full, last exit, {DECLINE}")
+        axes.errorbar(x, y, xerr=dx, yerr=dy, fmt="*", markersize=14, color=COLOURS["full"], label="Full model, all 12 layers")
+        checked = f"two_stage, every exit checked, none taken, {DECLINE}"
+        if checked in systems:
+            cx, cdx = time_of(checked, device)
+            axes.errorbar(cx, y, xerr=cdx, fmt="x", markersize=10, color=COLOURS["two_stage"], label="Two-stage model checking every exit, never stopping early")
+        shallow = [(time_of(f"{name}, last exit, {DECLINE}", device), accuracy_of(f"{name}, last exit, {DECLINE}")) for name in SHALLOW if f"{name}, last exit, {DECLINE}" in systems]
+        axes.errorbar([t[0] for t, _ in shallow], [a[0] for _, a in shallow], xerr=[t[1] for t, _ in shallow], yerr=[a[1] for _, a in shallow], fmt="-D", color=COLOURS["shallow"], label="Shallow models, the first 2 to 10 layers")
+        for model in NAMES:
+            for rule in ("confidence", "gated"):
+                label = f"{model}, {rule} exit, {DECLINE}"
+                if label in systems:
+                    (tx, tdx), (ay, ady) = time_of(label, device), accuracy_of(label)
+                    axes.errorbar(tx, ay, xerr=tdx, yerr=ady, fmt=MARKERS[rule], markersize=8, color=COLOURS[model], label=f"{NAMES[model]} model, {RULES[rule]}")
+        axes.set_title(DEVICES[device], fontsize=10)
+        axes.set_xlabel("Mean time per request, one at a time (ms)")
+        axes.set_ylabel("In-scope accuracy (%)")
+        axes.grid(alpha=0.3)
+    panels[0][-1].legend(fontsize=7, loc="lower right")
+    def flops_of(label):  # counted on the very requests timed, which include out-of-scope ones
+        return systems[label][devices[0]]["summary"]["gflops"]["mean"]
+
+    fixed, full = f"two_stage, confidence exit, {DECLINE}", f"full, last exit, {DECLINE}"
+    shares = {device: time_of(fixed, device)[0] / time_of(full, device)[0] for device in devices}
+    flops_share = flops_of(fixed) / flops_of(full)
+    places = {"cpu": "the CPU", "mps": "Apple's GPU"}
+    parts = [f"{shares[device]:.0%}" + (" of the full model's time" if i == 0 else "") + f" on {places[device]}" for i, device in enumerate(devices)]
+    title = (
+        f"One request at a time, stopping at the first confident exit, the two-stage model takes {' and '.join(parts)}, "
+        f"though it needs only {flops_share:.0%} of its FLOPs on the same requests (mean time per request)"
+    )
+    figure.suptitle(title, fontsize=10.5, x=0.01, ha="left", wrap=True)
+    figure.tight_layout()
+    figure.savefig(path, dpi=150)
+    plt.close(figure)
+    return title, [(all(share > flops_share for share in shares.values()), "time saves less than FLOPs on every device")]
+
+
 CHARTS = {"trade_off": trade_off, "exits": exits, "calibration": calibration, "stopping": stopping, "typos": typos, "out_of_scope": out_of_scope}
 
 
-def draw_all(summary: dict, folder, check: bool = True, report=print) -> dict[str, str]:
-    """Draw every chart into `folder` and return each one's title. Each title's wording rests on
-    claims about the results; with `check`, a claim that no longer holds stops the drawing, so
-    that a title is rewritten rather than left wrong."""
+def draw_all(summary: dict, folder, timings: dict | None = None, check: bool = True, report=print) -> dict[str, str]:
+    """Draw every chart into `folder` and return each one's title; the latency chart needs the
+    benchmark's `timings`. Each title's wording rests on claims about the results; with `check`,
+    a claim that no longer holds stops the drawing, so that a title is rewritten rather than left wrong."""
     folder.mkdir(parents=True, exist_ok=True)
+    drawers = dict(CHARTS)
+    if timings is not None:
+        drawers["latency"] = lambda s, path: latency(s, timings, path)
     titles = {}
-    for name, draw in CHARTS.items():
+    for name, draw in drawers.items():
         titles[name], claims = draw(summary, folder / f"{name}.png")
         broken = [claim for holds, claim in claims if not holds]
         if check and broken:
@@ -239,7 +302,8 @@ def draw_all(summary: dict, folder, check: bool = True, report=print) -> dict[st
 
 def main() -> None:
     summary = json.loads((config.RESULTS_DIR / "evaluation.json").read_text())["summary"]
-    draw_all(summary, config.CHARTS_DIR)
+    benchmark = config.RESULTS_DIR / "benchmark.json"
+    draw_all(summary, config.CHARTS_DIR, json.loads(benchmark.read_text()) if benchmark.exists() else None)
 
 
 if __name__ == "__main__":

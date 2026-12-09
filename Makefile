@@ -5,8 +5,10 @@
 PYTHON ?= python3
 PY := ./.venv/bin/python
 PIP := ./.venv/bin/pip
+# print progress as it happens, even through a pipe such as `tee`
+export PYTHONUNBUFFERED := 1
 
-.PHONY: help install data train evaluate charts test smoke clean
+.PHONY: help install data train evaluate benchmark charts test smoke clean
 
 help:
 	@echo "Targets, in the order a fresh clone runs them:"
@@ -14,7 +16,8 @@ help:
 	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data and the network"
 	@echo "  train     fine-tune every model with every seed, then save what each exit says (hours, on Apple's GPU)"
 	@echo "  evaluate  choose every setting on validation data, then judge every model on the test requests"
-	@echo "  charts    draw the README's charts from the evaluation's results"
+	@echo "  benchmark time every model answering requests on the CPU and Apple's GPU (about an hour and a half; on mains power, with other work stopped)"
+	@echo "  charts    draw the README's charts from the evaluation's and benchmark's results"
 	@echo "  test      run the test suite"
 	@echo "  smoke     run the whole pipeline at toy scale on the CPU, in a throwaway folder, in under a minute"
 	@echo "  clean     remove __pycache__"
@@ -44,6 +47,10 @@ train:
 
 evaluate:
 	$(PY) -m src.evaluate
+
+# caffeinate, where macOS has it, keeps the machine awake while it times.
+benchmark:
+	$$(command -v caffeinate >/dev/null && echo caffeinate -i -s) $(PY) -m src.benchmark
 
 charts:
 	$(PY) -m src.charts

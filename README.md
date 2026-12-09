@@ -4,11 +4,11 @@ This project asks whether a neural network can spend less computation on easy in
 
 A network of this kind processes a request through a stack of layers, each refining the last one's result. I give it an early exit after each layer: a small classifier that can answer there, so that an easy request stops early and a hard one carries on through more layers.
 
-Right now the repository holds the data step, the network with its early exits, the training, the evaluation and the automatic checks. The timings on Apple Silicon follow in a later change. The reasons behind each choice are in [docs/decisions.md](docs/decisions.md).
+The repository holds the data step, the network with its early exits, the training, the evaluation, the timings on Apple Silicon and the automatic checks. The reasons behind each choice are in [docs/decisions.md](docs/decisions.md).
 
 ## What I found
 
-These results come from the standard run: eight kinds of model, each trained five times with seeds 0 to 4 by `make train`, then judged by `make evaluate` on CLINC150's 5,500 test requests, of which 1,000 are out of scope. Every setting was chosen on validation data first. Each figure is the mean ± the standard deviation over the five seeds. Computation is counted in GFLOPs, billions of floating-point operations, per request; measured time on Apple Silicon follows in a later change. The terms are explained in the sections below.
+These results come from the standard run: eight kinds of model, each trained five times with seeds 0 to 4 by `make train`, then judged by `make evaluate` on CLINC150's 5,500 test requests, of which 1,000 are out of scope. Every setting was chosen on validation data first. Each figure is the mean ± the standard deviation over the five seeds. Computation is counted in GFLOPs, billions of floating-point operations, per request, and time is measured separately, at the end of this section. The terms are explained in the sections below.
 
 **The comparison I fixed before seeing any result costs accuracy.** It sets the two-stage model, stopping at the first exit confident enough and declining by distance, against the full model declining the same way. Both give the same answer at the last exit, so any difference comes from stopping early.
 
@@ -88,7 +88,65 @@ On the test requests, as the mean ± standard deviation over the seeds. In-scope
 
 </details>
 
-**Limits.** These results rest on one dataset with one fixed split, and its out-of-scope requests may be easier to spot than those a real assistant meets (see [docs/decisions.md](docs/decisions.md)). The typing slips are made up. FLOPs count arithmetic, not time, and the two can disagree, which the timing change will measure.
+### How long it takes
+
+**On this Mac's CPU, stopping early saves time, a little less than the FLOPs suggest; on its GPU it costs time one request at a time, and saves a little in batches, on average over the seeds.** I timed every model on the MacBook Pro this project runs on: an Apple M1 Max with 8 performance and 2 efficiency cores and 32 GB of memory, running macOS 26.7.1, Python 3.13.16 and PyTorch 2.15.0, in 32-bit floating point. It was on mains power in its automatic energy mode, with the screen on, and its processors were 75% to 80% idle in the 15-second samples taken before and after each device's timings; Cursor, which I work in, and the machine's security software ran alongside. For each of the five seeds, the same 1,000 test requests, 182 of them out of scope, were timed one at a time after a warm-up, and in batches of 64, in three rounds. Every decision made while timing matched the evaluation's, and the FLOPs are counted on the same requests, so they differ from those above, which count in-scope test requests only.
+
+| Mean time per request, one at a time | CPU, 8 threads | Apple's GPU | GFLOPs |
+| --- | ---: | ---: | ---: |
+| Full model | 26.41 ± 0.36 ms | 5.98 ± 0.14 ms | 1.901 |
+| Two-stage model, running every exit but checking none | 27.97 ± 0.45 ms | 6.52 ± 0.14 ms | 1.917 |
+| Two-stage model, checking every exit but never stopping early | 28.46 ± 0.63 ms | 11.61 ± 1.44 ms | 1.917 |
+| Two-stage model, confidence rule | 17.18 ± 0.46 ms | 7.15 ± 0.54 ms | 1.169 ± 0.037 |
+| Two-stage model, gated rule | 18.68 ± 0.47 ms | 7.48 ± 0.34 ms | 1.166 ± 0.018 |
+| Joint model, confidence rule | 15.01 ± 0.97 ms | 6.36 ± 0.39 ms | 1.006 ± 0.069 |
+| First 6 layers alone | 13.47 ± 0.28 ms | 3.79 ± 0.20 ms | 0.952 |
+
+On the CPU, the two-stage model's confidence rule takes 65% of the full model's time and needs 61% of its FLOPs; the joint model's takes 57% and needs 53%. Checking an exit after every layer costs time that FLOPs hardly count. Running the two-stage model's 11 extra exits makes a request 1.56 ms slower, 6% more, and checking each exit's confidence adds about 0.5 ms more, though the exits add under 1% to the FLOPs.
+
+On Apple's GPU, checking the exits is what costs. Running every exit without checking any adds 0.54 ms, 9% more. But to check an exit, the program has to wait for the GPU to finish it and read its answer back. That adds about 5.1 ms more on average, and 4.2 ms for the median request, the one in the middle: checking every exit without ever stopping takes 194% of the full model's mean time and 180% of its median. A third of that system's rounds were much slower than the rest, at 11.9 to 16.1 ms a request against 10.3 to 10.8 ms, while the full model's rounds took 5.8 to 6.3 ms. Drawing the screen uses the GPU too, which may explain it, though I haven't tested that; the idle time read before and after each device's timings covers only the processors. So, on average over the seeds, stopping early makes requests slower there: the two-stage model takes 120% of the full model's time with the confidence rule and 125% with the gated rule, and the joint model 106% and 120%. Shallow models have no exits to check and save time on both: the first 6 layers take 51% of the full model's time on the CPU and 63% on the GPU.
+
+In batches of 64, the early-exit models answer 27% to 52% more requests a second than the full model on the CPU, and 7% to 19% more on the GPU, on average over the seeds; on the GPU, one read at each exit serves the whole batch. [Sun and others (2022)](https://aclanthology.org/2022.findings-acl.189/) found a similar gap in batches on an Nvidia GeForce RTX 3090, where FastBERT's 3.5-fold saving in FLOPs gave 2.0 and 3.1 times the throughput on two datasets.
+
+![One request at a time, stopping early saves time on the CPU and costs time on Apple's GPU](docs/charts/latency.png)
+
+<details>
+<summary>Every system timed, as <code>make benchmark</code> prints it</summary>
+
+As the mean ± standard deviation over the five seeds. Requests a second in batches is the middle of three rounds for each seed. The last column is the lowest share, over the seeds and rounds, of the timed decisions that matched the evaluation's.
+
+| System | Device | Median per request (ms) | Mean per request (ms) | 90th percentile (ms) | Requests a second in batches | Agrees with the evaluation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| full, last exit, declining by distance | cpu | 26.66 ± 0.23 | 26.41 ± 0.36 | 27.94 ± 0.56 | 388 ± 6 | 100.0% |
+| full, last exit, declining by distance | mps | 5.94 ± 0.14 | 5.98 ± 0.14 | 6.74 ± 0.22 | 1135 ± 40 | 100.0% |
+| two_stage, every exit run, none read, declining by distance | cpu | 28.18 ± 0.30 | 27.97 ± 0.45 | 29.45 ± 0.63 | 376 ± 9 | 100.0% |
+| two_stage, every exit run, none read, declining by distance | mps | 6.48 ± 0.15 | 6.52 ± 0.14 | 7.30 ± 0.18 | 1129 ± 21 | 100.0% |
+| two_stage, every exit checked, none taken, declining by distance | cpu | 28.73 ± 0.54 | 28.46 ± 0.63 | 29.95 ± 0.77 | 371 ± 5 | 100.0% |
+| two_stage, every exit checked, none taken, declining by distance | mps | 10.67 ± 0.29 | 11.61 ± 1.44 | 14.58 ± 6.84 | 973 ± 27 | 100.0% |
+| two_stage, confidence exit, declining by distance | cpu | 15.82 ± 0.70 | 17.18 ± 0.46 | 28.76 ± 0.49 | 533 ± 10 | 100.0% |
+| two_stage, confidence exit, declining by distance | mps | 6.51 ± 0.33 | 7.15 ± 0.54 | 10.96 ± 0.43 | 1269 ± 76 | 100.0% |
+| two_stage, gated exit, declining by distance | cpu | 17.11 ± 0.66 | 18.68 ± 0.47 | 31.57 ± 0.56 | 495 ± 13 | 100.0% |
+| two_stage, gated exit, declining by distance | mps | 6.73 ± 0.28 | 7.48 ± 0.34 | 12.07 ± 0.31 | 1209 ± 53 | 100.0% |
+| joint, confidence exit, declining by distance | cpu | 13.57 ± 1.45 | 15.01 ± 0.97 | 28.38 ± 0.61 | 590 ± 30 | 100.0% |
+| joint, confidence exit, declining by distance | mps | 5.81 ± 0.57 | 6.36 ± 0.39 | 10.95 ± 0.31 | 1346 ± 176 | 100.0% |
+| joint, gated exit, declining by distance | cpu | 14.37 ± 1.30 | 16.04 ± 0.77 | 31.23 ± 0.70 | 556 ± 20 | 100.0% |
+| joint, gated exit, declining by distance | mps | 6.02 ± 0.59 | 7.18 ± 1.06 | 12.81 ± 1.64 | 1317 ± 82 | 100.0% |
+| first_2, last exit, declining by distance | cpu | 4.85 ± 0.11 | 4.87 ± 0.10 | 5.19 ± 0.13 | 2111 ± 106 | 100.0% |
+| first_2, last exit, declining by distance | mps | 1.85 ± 0.03 | 1.94 ± 0.06 | 2.34 ± 0.24 | 5192 ± 206 | 100.0% |
+| first_4, last exit, declining by distance | cpu | 9.25 ± 0.14 | 9.18 ± 0.16 | 9.71 ± 0.17 | 1126 ± 20 | 100.0% |
+| first_4, last exit, declining by distance | mps | 2.72 ± 0.03 | 2.80 ± 0.03 | 3.28 ± 0.17 | 3059 ± 49 | 100.0% |
+| first_6, last exit, declining by distance | cpu | 13.59 ± 0.28 | 13.47 ± 0.28 | 14.22 ± 0.34 | 764 ± 12 | 100.0% |
+| first_6, last exit, declining by distance | mps | 3.66 ± 0.08 | 3.79 ± 0.20 | 4.39 ± 0.40 | 2180 ± 35 | 100.0% |
+| first_8, last exit, declining by distance | cpu | 17.99 ± 0.36 | 17.78 ± 0.36 | 18.75 ± 0.44 | 577 ± 9 | 100.0% |
+| first_8, last exit, declining by distance | mps | 4.43 ± 0.13 | 4.53 ± 0.17 | 5.16 ± 0.29 | 1687 ± 39 | 100.0% |
+| first_10, last exit, declining by distance | cpu | 22.36 ± 0.43 | 22.10 ± 0.43 | 23.31 ± 0.49 | 463 ± 7 | 100.0% |
+| first_10, last exit, declining by distance | mps | 5.32 ± 0.12 | 5.38 ± 0.18 | 6.10 ± 0.26 | 1370 ± 33 | 100.0% |
+
+`results/benchmark.json` holds every round, seed and setting, the FLOPs of each system's decisions, and the machine's power, load and idle time before and after each device's timings.
+
+</details>
+
+**Limits.** These results rest on one dataset with one fixed split, and its out-of-scope requests may be easier to spot than those a real assistant meets (see [docs/decisions.md](docs/decisions.md)). The typing slips are made up. The timings hold only for this machine, its software versions, its background work and this implementation, which makes every stopping decision on the CPU; deciding on the GPU could change the GPU's results.
 
 ## The data
 
@@ -157,7 +215,8 @@ make install PYTHON=python3.13   # creates .venv and installs the pinned package
 make data                        # downloads CLINC150 and BERT (440 MB), checks them, and prints the figures above
 make train                       # trains every model with every seed, then saves each exit's outputs; takes hours
 make evaluate                    # chooses every setting on validation data, then judges every model on the test requests
-make charts                      # draws the charts above from the evaluation's results
+make benchmark                   # times every model on the CPU and Apple's GPU; about an hour and a half, on mains power, with other work stopped
+make charts                      # draws the charts above from the evaluation's and benchmark's results
 make test                        # runs the tests, which need no downloads
 make smoke                       # runs the whole pipeline at toy scale on the CPU, in under a minute
 ```
@@ -196,6 +255,8 @@ Hendrycks, D. and Gimpel, K. (2017), "A Baseline for Detecting Misclassified and
 Liu, W., Wang, X., Owens, J. and Li, Y. (2020), "Energy-based Out-of-distribution Detection", NeurIPS 2020, [arxiv.org/abs/2010.03759](https://arxiv.org/abs/2010.03759).
 
 Roelofs, R., Cain, N., Shlens, J. and Mozer, M. C. (2022), "Mitigating Bias in Calibration Error Estimation", AISTATS 2022, [arxiv.org/abs/2012.08668](https://arxiv.org/abs/2012.08668).
+
+Sun, T., Liu, X., Zhu, W., Geng, Z., Wu, L., He, Y., Ni, Y., Xie, G., Huang, X. and Qiu, X. (2022), "A Simple Hash-Based Early Exiting Approach For Language Understanding and Generation", Findings of ACL 2022, [aclanthology.org/2022.findings-acl.189](https://aclanthology.org/2022.findings-acl.189/).
 
 Schwartz, R., Stanovsky, G., Swayamdipta, S., Dodge, J. and Smith, N. A. (2020), "The Right Tool for the Job: Matching Model and Instance Complexities", ACL 2020, [aclanthology.org/2020.acl-main.593](https://aclanthology.org/2020.acl-main.593/).
 
