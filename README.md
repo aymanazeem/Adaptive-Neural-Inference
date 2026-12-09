@@ -10,7 +10,7 @@ The repository holds the data step, the network with its early exits, the traini
 
 These results come from the standard run: eight kinds of model, each trained five times with seeds 0 to 4 by `make train`, then judged by `make evaluate` on CLINC150's 5,500 test requests, of which 1,000 are out of scope. Every setting was chosen on validation data first. Each figure is the mean ± the standard deviation over the five seeds. Computation is counted in GFLOPs, billions of floating-point operations, per request, and time is measured separately, at the end of this section. The terms are explained in the sections below.
 
-**The comparison I fixed before seeing any result costs accuracy.** It sets the two-stage model, stopping at the first exit confident enough and declining by distance, against the full model declining the same way. Both give the same answer at the last exit, so any difference comes from stopping early.
+**The comparison I fixed before seeing any test result costs accuracy.** It sets the two-stage model, stopping at the first exit confident enough and declining by distance, against the full model declining the same way. Both give the same answer at the last exit, so any difference comes from stopping early.
 
 | | In-scope accuracy | Out-of-scope recall | Layers per in-scope request | GFLOPs per in-scope request |
 | --- | ---: | ---: | ---: | ---: |
@@ -23,9 +23,9 @@ Stopping early cuts the computation to 53% of the full model's, and only 0.41 ±
 
 ![Stopping at the first confident exit halves the computation but costs in-scope accuracy; gated, it keeps the full model's](docs/charts/trade_off.png)
 
-**Shallow models are a strong baseline.** BERT's first 6 layers, fine-tuned on their own, reach 91.7 ± 0.4% at 0.929 GFLOPs, better than the two-stage model's confidence rule at about the same computation, though below the gated rule. Up to 8 layers, a shallow model answers more requests right than either multi-exit model's exit at the same depth: 90.2% at layer 2, against 77.3% for the joint model and 59.0% for the two-stage model. At 10 layers the three are within 0.3 points of each other.
+**Shallow models are a strong baseline.** BERT's first 6 layers, fine-tuned on their own, reach 91.7 ± 0.4% at 0.929 GFLOPs, better than the two-stage model's confidence rule at about the same computation, though below the gated rule. Up to 8 layers, a shallow model answers more requests right, before declining any, than either multi-exit model's exit at the same depth: 90.2% at layer 2, against 77.3% for the joint model and 59.0% for the two-stage model. At 10 layers the three are within 0.3 points of each other.
 
-**Training all exits together helps exits 2 to 9 and costs a little at the last.** The joint model's exits are right 85.5% of the time at layer 3, against 66.2% for exits added to the frozen full model. At layer 1 it is right 20.5% of the time, against 30.4%, and at its last exit 95.8%, against 96.4%. With the confidence rule it stops sooner, after 5.20 ± 0.50 layers, at 91.6 ± 0.3% in-scope accuracy.
+**Training all exits together helps exits 2 to 9 and costs a little at the last.** Before declining, the joint model's exits are right 85.5% of the time at layer 3, against 66.2% for exits added to the frozen full model. At layer 1 it is right 20.5% of the time, against 30.4%, and at its last exit 95.8%, against 96.4%. With the confidence rule it stops sooner, after 5.20 ± 0.50 layers, at 91.6 ± 0.3% in-scope accuracy.
 
 ![Training all exits together makes exits 2 to 9 more accurate](docs/charts/exits.png)
 
@@ -46,7 +46,7 @@ Stopping early cuts the computation to 53% of the full model's, and only 0.41 ±
 
 **Almost every exit was underconfident, and temperature scaling reduces the error.** Every fitted temperature is below 1, which means the exit's probabilities were too cautious, except at the two-stage model's 10th and 11th exits, where they lie close to 1, up to 1.07. On average over the seeds, scaling reduces the calibration error at every exit, from as much as 54% to at most 9.0%. The first exits stay poorly calibrated, though: from 3.6% to 7.7% after scaling for the two-stage model's first three, and from 4.2% to 9.0% for the joint model's first five. For the full model the error falls from 1.83% to 0.83% measured with bins of equal width, and from 1.70% to 1.46% with bins that each hold the same number of answers, which are less biased.
 
-![Temperature scaling reduces every exit's calibration error](docs/charts/calibration.png)
+![On average over the seeds, temperature scaling reduces every exit's calibration error](docs/charts/calibration.png)
 
 **At the last exit the distance spots out-of-scope requests better than confidence.** At the full model's last exit, its AUROC is 97.7 ± 0.1%, against 96.1 ± 0.1% for confidence, close to the 97.3% that [Podolskiy and others (2021)](https://arxiv.org/abs/2101.03778) report for BERT-base (Table 2). Its AUROC passes 95% from layer 3 in the joint model, but only from layer 10 in the two-stage model, and at the two-stage model's exits 6 to 9 confidence does better than the distance.
 
@@ -164,7 +164,7 @@ No model sees an out-of-scope request while training, so the test shows how each
 
 ## The network
 
-The network is BERT-base (Devlin and others, 2019), a language model that Google pretrained on large amounts of English text and published, with 109 million weights, the numbers a network learns. Training will fine-tune it, adjusting those weights to classify CLINC150's intents.
+The network is BERT-base (Devlin and others, 2019), a language model that Google pretrained on large amounts of English text and published, with 109 million weights, the numbers a network learns. Training fine-tunes it, adjusting those weights to classify CLINC150's intents.
 
 BERT first splits a request into word pieces from a fixed vocabulary: common words stay whole and rarer ones split into parts. CLINC150's requests average 11.0 word pieces, counting the markers BERT adds at the start and end, and the longest has 33. Each piece becomes a vector of 768 numbers, and 12 layers refine all of them in turn. In each layer, every piece takes in information from every other piece (self-attention), then each is transformed on its own.
 
@@ -184,7 +184,7 @@ Every model is fine-tuned on the 15,000 training requests and never sees a valid
 - **The multi-exit model trained jointly** learns all 12 exits at once, with the same settings, from one combined loss: each exit's cross-entropy, a measure of how wrong its probabilities are, weighted by its depth, as in PABEE ([Zhou and others, 2020](https://arxiv.org/abs/2006.04152)).
 - **The multi-exit model trained in two stages** is the full model, frozen, with exits added after its first 11 layers and trained on their own, as in DeeBERT ([Xin and others, 2020](https://aclanthology.org/2020.acl-main.204/)). Its last exit is therefore exactly the full model, so any difference in its answers comes from stopping early.
 
-Training runs on the MacBook Pro's Apple GPU, through PyTorch's MPS backend. Some of its operations are not exactly repeatable, even with a fixed seed, which is another reason for five seeds. After training, the program runs every model over the validation and test requests and saves what every exit says. It also saves how far each request lies from the training requests at each exit, the Mahalanobis distance ([Lee and others, 2018](https://arxiv.org/abs/1807.03888)), a score for spotting out-of-scope requests. From these, the evaluation can try any rule for stopping early without running the models again.
+Training runs on the MacBook Pro's Apple GPU, through PyTorch's MPS backend. PyTorch lists some operations on that GPU as not exactly repeatable, among them one that training uses whenever it adjusts how word pieces become vectors, before the first layer ([PyTorch 2.15's documentation](https://docs.pytorch.org/docs/2.15/generated/torch.use_deterministic_algorithms.html)). So training may not repeat exactly even with a fixed seed, which is another reason for five seeds. After training, the program runs every model over the validation and test requests and saves what every exit says. It also saves how far each request lies from the training requests at each exit, the Mahalanobis distance ([Lee and others, 2018](https://arxiv.org/abs/1807.03888)), a score for spotting out-of-scope requests. From these, the evaluation can try any rule for stopping early without running the models again.
 
 To test harder versions of the requests, it also runs every model on three copies of the test split with typing slips added to about 5%, 10% and 20% of the letters: a letter dropped, doubled, swapped with the next or replaced. The slips are the same for every model.
 
@@ -192,9 +192,9 @@ To test harder versions of the requests, it also runs every model on three copie
 
 The evaluation reads the saved outputs and never runs a model again. It chooses every setting it needs on the validation split before it reads a single test request. The validation split is cut into two halves of 1,550 requests, each with 10 requests of every intent and 50 out-of-scope requests, and only the in-scope ones are used:
 
-- **Calibration.** A model's confidence, the probability it gives its top intent, should mean what it says: of the answers it gives with 90% confidence, about 90% should be right. Each exit gets a temperature, a number its scores are divided by ([Guo and others, 2017](https://arxiv.org/abs/1706.04599)), fitted on the first half so that its confidence matches its accuracy. This never changes which intent an exit picks.
+- **Calibration.** A model's confidence, the probability it gives its top intent, should mean what it says: of the answers it gives with 90% confidence, about 90% should be right. Each exit gets a temperature, a number its scores are divided by ([Guo and others, 2017](https://arxiv.org/abs/1706.04599)), fitted on the first half to make the right intents as probable as possible, which brings its confidence closer to its accuracy. This never changes which intent an exit picks.
 - **Exit rules.** The confidence rule stops a request at the first exit whose confidence reaches a threshold. The patience rule stops once several exits in a row agree. The gated rule is the confidence rule, except that an exit may only answer a request that looks like the training requests by its Mahalanobis distance. The last-exit rule runs every request through every layer, as the baseline.
-- **A guaranteed threshold.** Each rule uses the most aggressive threshold that passes a statistical test on the second half: with 95% confidence, at most 1% of in-scope requests get a different answer from the one the last exit would give ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052)). The answer here is the intent picked, before any decision to decline. The promise holds for requests like the validation ones.
+- **A guaranteed threshold.** Each rule tests its thresholds on the second half in a fixed order, from the most cautious, and uses the last one to pass a statistical test before one fails: with 95% confidence, at most 1% of in-scope requests get a different answer from the one the last exit would give ([Angelopoulos and others, 2021](https://arxiv.org/abs/2110.01052)). The answer here is the intent picked, before any decision to decline. The promise holds for requests like the validation ones.
 - **Declining.** Where a request stops, it is declined as out of scope if its confidence is lower, or in the second version its distance larger, than 95% of the first half's in-scope requests manage at that exit. So about 5% of in-scope requests are declined by design, and no out-of-scope request informs any limit.
 
 On the test requests and their typo copies, it then measures:
@@ -238,9 +238,13 @@ Larson, S., Mahendran, A., Peper, J. J., Clarke, C., Lee, A., Hill, P., Kummerfe
 
 Devlin, J., Chang, M.-W., Lee, K. and Toutanova, K. (2019), "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", NAACL-HLT 2019, [aclanthology.org/N19-1423](https://aclanthology.org/N19-1423/).
 
+Google Research, BERT's training code, [`optimization.py` at commit `eedf571`](https://github.com/google-research/bert/blob/eedf5716ce1268e56f0a50264a88cafad334ac61/optimization.py), for its weight decay, which leaves out biases and layer normalisation, and its gradient clipping.
+
 Xin, J., Tang, R., Lee, J., Yu, Y. and Lin, J. (2020), "DeeBERT: Dynamic Early Exiting for Accelerating BERT Inference", ACL 2020, [aclanthology.org/2020.acl-main.204](https://aclanthology.org/2020.acl-main.204/).
 
 Zhou, W., Xu, C., Ge, T., McAuley, J., Xu, K. and Wei, F. (2020), "BERT Loses Patience: Fast and Robust Inference with Early Exit", NeurIPS 2020, [arxiv.org/abs/2006.04152](https://arxiv.org/abs/2006.04152).
+
+Liu, W., Zhou, P., Wang, Z., Zhao, Z., Deng, H. and Ju, Q. (2020), "FastBERT: a Self-distilling BERT with Adaptive Inference Time", ACL 2020, [aclanthology.org/2020.acl-main.537](https://aclanthology.org/2020.acl-main.537/).
 
 Lee, K., Lee, K., Lee, H. and Shin, J. (2018), "A Simple Unified Framework for Detecting Out-of-Distribution Samples and Adversarial Attacks", NeurIPS 2018, [arxiv.org/abs/1807.03888](https://arxiv.org/abs/1807.03888).
 
@@ -252,13 +256,15 @@ Podolskiy, A., Lipin, D., Bout, A., Artemova, E. and Piontkovskaya, I. (2021), "
 
 Hendrycks, D. and Gimpel, K. (2017), "A Baseline for Detecting Misclassified and Out-of-Distribution Examples in Neural Networks", ICLR 2017, [arxiv.org/abs/1610.02136](https://arxiv.org/abs/1610.02136).
 
-Liu, W., Wang, X., Owens, J. and Li, Y. (2020), "Energy-based Out-of-distribution Detection", NeurIPS 2020, [arxiv.org/abs/2010.03759](https://arxiv.org/abs/2010.03759).
+Liu, W., Wang, X., Owens, J. D. and Li, Y. (2020), "Energy-based Out-of-distribution Detection", NeurIPS 2020, [arxiv.org/abs/2010.03759](https://arxiv.org/abs/2010.03759).
 
 Roelofs, R., Cain, N., Shlens, J. and Mozer, M. C. (2022), "Mitigating Bias in Calibration Error Estimation", AISTATS 2022, [arxiv.org/abs/2012.08668](https://arxiv.org/abs/2012.08668).
 
 Sun, T., Liu, X., Zhu, W., Geng, Z., Wu, L., He, Y., Ni, Y., Xie, G., Huang, X. and Qiu, X. (2022), "A Simple Hash-Based Early Exiting Approach For Language Understanding and Generation", Findings of ACL 2022, [aclanthology.org/2022.findings-acl.189](https://aclanthology.org/2022.findings-acl.189/).
 
 Schwartz, R., Stanovsky, G., Swayamdipta, S., Dodge, J. and Smith, N. A. (2020), "The Right Tool for the Job: Matching Model and Instance Complexities", ACL 2020, [aclanthology.org/2020.acl-main.593](https://aclanthology.org/2020.acl-main.593/).
+
+PyTorch 2.15 documentation, [`torch.use_deterministic_algorithms`](https://docs.pytorch.org/docs/2.15/generated/torch.use_deterministic_algorithms.html), which lists the operations that are normally not repeatable, including on Apple's GPU.
 
 Built with PyTorch 2.15, Hugging Face's tokenizers and safetensors libraries for the tokeniser and the weights file, and matplotlib for the charts. Hugging Face's transformers library is used only by the tests, as the reference my network is checked against. `requirements.txt` pins every version.
 

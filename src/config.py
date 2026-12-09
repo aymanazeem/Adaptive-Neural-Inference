@@ -105,8 +105,9 @@ class Training:
 FINE_TUNE = Training(learning_rate=4e-5, warmup=0.1, batch_size=32, epochs=5, weight_decay=0.01, max_grad_norm=1.0)
 
 # Exits added to a frozen, already fine-tuned model learn on fixed features. The learning rate and
-# epochs are those FastBERT (Liu and others, 2020, section 4.3) used for exits on a frozen model,
-# which learned by imitating the last exit; the rest copies FINE_TUNE. All of it is an assumption.
+# epochs are those FastBERT (Weijie Liu and others, 2020, section 4.3) used for its exits, which
+# learned on a frozen model (section 3.2) by imitating the last exit; the rest copies FINE_TUNE.
+# All of it is an assumption.
 HEADS = Training(learning_rate=2e-4, warmup=0.1, batch_size=32, epochs=5, weight_decay=0.01, max_grad_norm=1.0)
 
 ALL_LAYERS = tuple(range(1, 13))
