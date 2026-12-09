@@ -335,7 +335,7 @@ It checks every decision made while timing, in every round, against the evaluati
 - Checking the decisions shows that the system timed is the system evaluated, and counting FLOPs on the timed requests compares time and FLOPs on the same work.
 - Shifting the order spreads slow changes in the machine's speed, from heat or background work, over the systems.
 - On this Mac, the load average stayed between about 3 and 10 while the processors were 75% to 80% idle, so idle time is the better guide here.
-- Other work on the machine, such as the security software's scheduled scans, can take idle time below the floor for a while. Waiting for such a burst to end keeps it out of the timings without giving up the run, and timing a pass again keeps out a burst that may have overlapped it.
+- Other work on the machine, such as the security software's scheduled scans, can take idle time below the floor for a while. Waiting for such a burst to end keeps it out of the timings without giving up the run, and timing a pass again keeps out a burst still running when the pass ends.
 - I assume Apple's GPU prepares its code for each new batch size the first time it meets it, so the untimed pass lets every system meet its batch sizes before the timings start.
 
 **Alternatives.**

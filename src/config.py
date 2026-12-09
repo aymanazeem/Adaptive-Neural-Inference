@@ -190,7 +190,7 @@ BENCHMARK_SETTLE_SECONDS = 600
 BENCHMARK_ATTEMPTS = 3
 
 # The systems timed, all declining by distance: the full model; two controls on the two-stage model
-# that give the full model's answers, one running every exit without reading any, one reading
+# that give the full model's answers, one running every exit without checking any, one checking
 # every exit without stopping; each multi-exit model with the confidence and gated rules; and the
 # shallow models.
 BENCHMARK_SYSTEMS = (

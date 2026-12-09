@@ -93,8 +93,9 @@ class Responder:
 
 
 # Two controls on the two-stage model, which both give the full model's answers. The first runs
-# every exit but never reads one back; the second reads every exit's confidence but is never
-# confident enough to stop. Against the full model, they show what running and reading the exits cost.
+# every exit but checks none; the second checks every exit's confidence but is never confident
+# enough to stop. Against the full model, they show what running and checking the exits cost.
+# The first's label says "none read"; the committed results are keyed by it.
 NO_CHECK = "every exit run, none read, declining by distance"
 CHECK_ONLY = "every exit checked, none taken, declining by distance"
 
@@ -354,7 +355,7 @@ def benchmark(data: Dataset, tokenizer, seeds, devices, anyway: bool = False, re
                 record["after"] = conditions()
                 if anyway or suitable(record["after"]):
                     break
-                discarded.append(record)
+                discarded.append({**record, "lowest_agreement_with_evaluation": min(min(values) for values in agreements.values())})
                 if attempt == config.BENCHMARK_ATTEMPTS:
                     raise SystemExit(f"Stopped after seed {seed} on {device}: the machine was {described(record['after'])} just after its timings, {attempt} times running. Run make benchmark again when it is on mains power and quiet.")
                 report(f"Timing seed {seed} on {device} again: just after its timings, the machine was {described(record['after'])}.")

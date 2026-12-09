@@ -296,12 +296,22 @@ def test_timing_waits_for_a_passing_burst_and_times_again_after_a_disturbed_pass
     sequence = iter([BUSY, BUSY, QUIET, BATTERY, QUIET, QUIET])
     monkeypatch.setattr(benchmark, "conditions", lambda: next(sequence))
     monkeypatch.setattr(benchmark.time, "sleep", lambda seconds: None)
+    real, calls = benchmark.time_one_at_a_time, []
+    per_attempt = len(config.BENCHMARK_SYSTEMS) * config.BENCHMARK_ROUNDS
+
+    def one_ms_then_two(system, rows, warmup, clock=time.perf_counter):
+        seconds, decisions = real(system, rows, warmup, clock)
+        calls.append(system)
+        return [0.001 if len(calls) <= per_attempt else 0.002] * len(seconds), decisions
+
+    monkeypatch.setattr(benchmark, "time_one_at_a_time", one_ms_then_two)
     lines = []
     threads = torch.get_num_threads()
     results = benchmark.benchmark(data, tokenizer, [0], ["cpu"], report=lines.append)
     torch.set_num_threads(threads)
     assert results["conditions"] == [{"seed": 0, "device": "cpu", "before": QUIET, "after": QUIET}]
-    assert results["discarded_passes"] == [{"seed": 0, "device": "cpu", "busy_before": BUSY, "before": QUIET, "after": BATTERY}]
+    assert results["discarded_passes"] == [{"seed": 0, "device": "cpu", "busy_before": BUSY, "before": QUIET, "after": BATTERY, "lowest_agreement_with_evaluation": 1.0}]
+    assert all(by_device["cpu"]["seeds"]["0"]["one_at_a_time"]["mean_ms"] == pytest.approx(2.0) for by_device in results["systems"].values())  # the second attempt's
     notes = [line for line in lines if line.startswith(("Waiting", "Timing seed"))]
     assert len(notes) == 2 and "50.0% of its processor time idle" in notes[0] and "again" in notes[1] and "Battery Power" in notes[1]
     assert sum("seed 0, cpu: median" in line for line in lines) == 2 * len(config.BENCHMARK_SYSTEMS)  # every system timed twice
