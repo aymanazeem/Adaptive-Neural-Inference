@@ -154,7 +154,7 @@ Every model keeps its weights from the last epoch. The seed fixes the starting w
 **Why.**
 - Joint and two-stage training are the two standard ways to train exits. The two-stage model's last exit is exactly the full model, so any difference in its answers comes from stopping early; the joint model's exits shape the shared layers too, which may help the early exits or harm the last one.
 - Shallow models are the comparison early exits must beat. A model that always runs its first 4 layers costs a third as much as the full model, every time, with no rule to tune. In CascadeBERT's Table 2 ([Li and others, 2021](https://aclanthology.org/2021.findings-emnlp.43/)), BERT's first 4 layers fine-tuned alone averaged 76.5 over six tasks from GLUE, a standard set of English text tasks, against 72.3 for DeeBERT and 75.9 for PABEE, all running about a third of BERT's layers. The scores are on the tasks' test sets.
-- Five seeds show how much a result moves by chance. Training on Apple's GPU is not exactly repeatable even with a fixed seed, so the spread covers that too.
+- Five seeds show how much a result moves by chance. PyTorch lists some operations on Apple's GPU as not exactly repeatable, among them one that fine-tuning uses ([PyTorch 2.15's documentation](https://docs.pytorch.org/docs/2.15/generated/torch.use_deterministic_algorithms.html)), so training may not repeat exactly even with a fixed seed, and the spread covers that too.
 - Computing the frozen layers' vectors once means the second stage runs the network over the training requests a single time, instead of once per epoch, and never works out gradients for it.
 
 **Alternatives.**
