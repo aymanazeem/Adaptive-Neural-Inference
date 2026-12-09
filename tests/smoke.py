@@ -25,9 +25,9 @@ def run_smoke(folder: Path, report=print) -> None:
     tokenizer = load_tokenizer(build_tokenizer(folder), config.MAX_PIECES)
     _, weights = save_tiny_bert(folder, shape)
     names, seeds = list(config.VARIANTS), [0]
-    kept = config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP
+    kept = config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS
     config.CHECKPOINTS_DIR, config.RESULTS_DIR = folder / "checkpoints", folder / "results"
-    config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP = 6, 1, 1
+    config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS = 6, 1, 1, 1
     try:
         train.run(names, seeds, data, tokenizer, weights, shape, CPU, report=report)
         predict.run(names, seeds, data, tokenizer, CPU, report=report)
@@ -46,11 +46,12 @@ def run_smoke(folder: Path, report=print) -> None:
         charts.draw_all(summary, folder / "charts", check=False, report=lambda _: None)
         assert all((folder / "charts" / f"{name}.png").exists() for name in charts.CHARTS)
         threads = torch.get_num_threads()
-        timed = benchmark.benchmark(data, tokenizer, seeds, ["cpu"], report=lambda _: None)
+        # A toy run's timings mean nothing either, so a busy machine or battery power doesn't stop it.
+        timed = benchmark.benchmark(data, tokenizer, seeds, ["cpu"], anyway=True, report=lambda _: None)
         torch.set_num_threads(threads)
         assert all(entry["cpu"]["summary"]["lowest_agreement_with_evaluation"] == 1.0 for entry in timed["systems"].values())
     finally:
-        config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP = kept
+        config.CHECKPOINTS_DIR, config.RESULTS_DIR, config.BENCHMARK_REQUESTS, config.BENCHMARK_ROUNDS, config.BENCHMARK_WARMUP, config.BENCHMARK_IDLE_SECONDS = kept
     report("Smoke run passed: every model trained, saved its outputs, was evaluated, charted and timed, and a second run redid nothing.")
 
 

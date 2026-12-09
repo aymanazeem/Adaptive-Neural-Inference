@@ -70,7 +70,7 @@ class MultiExitModel(nn.Module):
     @torch.inference_mode()
     def answer(self, ids: torch.Tensor, stop) -> tuple[torch.Tensor, torch.Tensor, int]:
         """As `run_until`, but also returns the [CLS] vector the answering exit read, which
-        declining a request by its distance needs."""
+        declining a request by its distance needs. With `stop` None, only the last exit runs."""
         if ids.shape[0] != 1:
             raise ValueError(f"run_until takes one request at a time, not {ids.shape[0]}: a batch would need a padding mask")
         if self.training:
@@ -81,22 +81,30 @@ class MultiExitModel(nn.Module):
         position = 0
         for depth, layer in enumerate(self.encoder.layers, start=1):
             hidden = layer(hidden)
-            if depth == self.exit_layers[position]:
+            if depth != self.exit_layers[position]:
+                continue
+            last = depth == self.exit_layers[-1]
+            if last or stop is not None:
                 cls = hidden[:, 0]
                 logits = self.exits[position](cls)
-                if depth == self.exit_layers[-1] or stop(position, logits, cls):
+                if last or stop(position, logits, cls):
                     return logits, cls, depth
-                position += 1
+            position += 1
         raise AssertionError("the last layer always has an exit")
 
     @torch.inference_mode()
-    def run_batch_until(self, ids: torch.Tensor, mask: torch.Tensor, stop) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def run_batch_until(self, ids: torch.Tensor, mask: torch.Tensor, stop, decline=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Classify a padded batch, dropping each request from the batch once `stop` accepts its
         answer, so the layers above run on fewer requests.
 
         `stop(position, logits, cls)` is asked at each exit about the requests still running and
-        returns one True or False each. Returns every request's logits and [CLS] vector at the exit
-        that answered it, and the layers it ran, in the batch's order and on the model's device.
+        returns one True or False each, or None to stop none of them without reading anything; with
+        `stop` None, only the last exit runs. `decline(position, logits, cls)`, if given, says which
+        of the requests answered at an exit to decline. Returns every request's logits, [CLS]
+        vector, layers run and whether it was declined, in the batch's order on the model's device.
+
+        Reading a value back makes the CPU wait for the device, so each exit reads only how many
+        requests finished there; finished and remaining requests are then picked out by position.
         """
         if self.training:
             raise ValueError("run_batch_until is for answering requests: call model.eval() first, so that dropout is off")
@@ -107,24 +115,43 @@ class MultiExitModel(nn.Module):
         out_logits = torch.empty(len(ids), self.exits[0].out.out_features, device=device)
         out_cls = torch.empty(len(ids), hidden.shape[-1], device=device)
         layers = torch.zeros(len(ids), dtype=torch.long, device=device)
+        declined = torch.zeros(len(ids), dtype=torch.bool, device=device)
         position = 0
         for depth, layer in enumerate(self.encoder.layers, start=1):
             hidden = layer(hidden, mask)
             if depth != self.exit_layers[position]:
                 continue
+            last = depth == self.exit_layers[-1]
+            if not last and stop is None:
+                position += 1
+                continue
             cls = hidden[:, 0]
             logits = self.exits[position](cls)
-            last = depth == self.exit_layers[-1]
-            done = torch.ones(len(rows), dtype=torch.bool, device=device) if last else stop(position, logits, cls)
-            out_logits[rows[done]] = logits[done]
-            out_cls[rows[done]] = cls[done]
-            layers[rows[done]] = depth
-            if last or bool(done.all()):  # reading `done` waits for the device, as any early exit must
+            done = None if last else stop(position, logits, cls)
+            if done is None and not last:
+                position += 1
+                continue
+            if last:
+                finished, kept, count = None, None, len(rows)
+            else:
+                count = int(done.sum())  # the one value read back at this exit
+                order = torch.argsort((~done).to(torch.int32), stable=True)
+                finished, kept = order[:count], order[count:]
+            if count:
+                if finished is None:
+                    targets, answered, vectors = rows, logits, cls
+                else:
+                    targets, answered, vectors = rows.index_select(0, finished), logits.index_select(0, finished), cls.index_select(0, finished)
+                out_logits.index_copy_(0, targets, answered)
+                out_cls.index_copy_(0, targets, vectors)
+                layers.index_fill_(0, targets, depth)
+                if decline is not None:
+                    declined[targets] = decline(position, answered, vectors)
+            if last or count == len(rows):
                 break
-            keep = ~done
-            rows, hidden, mask = rows[keep], hidden[keep], mask[keep]
+            rows, hidden, mask = rows.index_select(0, kept), hidden.index_select(0, kept), mask.index_select(0, kept)
             position += 1
-        return out_logits, out_cls, layers
+        return out_logits, out_cls, layers, declined
 
 
 @torch.no_grad()

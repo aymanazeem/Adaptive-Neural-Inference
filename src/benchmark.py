@@ -27,6 +27,7 @@ from src.data import OOS_LABEL, Dataset, check_counts, load
 from src.download import fetch, sha256_of
 from src.evaluate import Fitted, declined_at, read, rule_exits
 from src.exits import ConfidenceStop, Decline
+from src.flops import request_flops
 from src.model import MultiExitModel
 from src.predict import gaussians_path, outputs_path
 from src.tokens import load_tokenizer, pad, pieces
@@ -45,46 +46,56 @@ def sample(labels, size: int, seed: int) -> list[int]:
     return [i for i in order if i in chosen]
 
 
+class NeverStop:
+    """A rule that lets every exit compute its answer but never reads one back, so nothing waits
+    for the device: timed against the rule that reads every exit, it shows what the reading costs."""
+
+    def __call__(self, position, logits, cls) -> bool:
+        return False
+
+    def batch(self, position, logits, cls) -> None:
+        return None
+
+
 @dataclass
 class Responder:
-    """One system: a model, the rule that stops it early, and how it declines."""
+    """One system: a model, the rule that stops it early, and how it declines. Without a rule only
+    the last exit runs; with one, every exit up to the one that answers runs and is shown to it."""
 
     model: MultiExitModel
-    rule: str  # "last", "confidence" or "gated"
-    stop: ConfidenceStop | None
+    rule: str  # "last", "confidence", "gated" or "none"
+    stop: ConfidenceStop | NeverStop | None
     decline: Decline
+
+    def declines_at(self, position: int) -> bool:
+        # A gated request that stopped early passed the distance check there, so it is never declined.
+        return not (self.rule == "gated" and position < len(self.model.exit_layers) - 1)
 
     def respond(self, ids: torch.Tensor) -> tuple[int, bool, int]:
         """Answer one request: its intent, whether it is declined, and the layers it ran. The
         answer comes back as plain numbers, so the device has finished by the time it returns."""
-        logits, cls, layers = self.model.answer(ids, self.stop or (lambda *_: False))
+        logits, cls, layers = self.model.answer(ids, self.stop)
         position = self.model.exit_layers.index(layers)
-        last = position == len(self.model.exit_layers) - 1
-        # A gated request that stopped early passed the distance check there, so it is never declined.
-        declined = False if self.rule == "gated" and not last else bool(self.decline(position, logits, cls)[0])
+        declined = bool(self.decline(position, logits, cls)[0]) if self.declines_at(position) else False
         return int(logits.argmax()), declined, layers
 
     def respond_batch(self, ids: torch.Tensor, mask: torch.Tensor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Answer a padded batch, dropping requests as their exit rule accepts them."""
-        if self.stop is None:
-            batch_stop = lambda position, logits, cls: torch.zeros(len(logits), dtype=torch.bool, device=logits.device)  # noqa: E731
-        else:
-            batch_stop = self.stop.batch
-        logits, cls, layers = self.model.run_batch_until(ids, mask, batch_stop)
-        declined = torch.zeros(len(ids), dtype=torch.bool, device=logits.device)
-        exits = torch.tensor(self.model.exit_layers, device=layers.device)
-        positions = torch.searchsorted(exits, layers)
-        for position in range(len(self.model.exit_layers)):
-            rows = positions == position
-            last = position == len(self.model.exit_layers) - 1
-            if self.rule == "gated" and not last:
-                continue
-            declined[rows] = self.decline(position, logits[rows], cls[rows])
+        """Answer a padded batch, dropping requests as their exit rule accepts them, and declining
+        each at the exit that answered it."""
+
+        def decline(position, logits, cls):
+            if self.declines_at(position):
+                return self.decline(position, logits, cls)
+            return torch.zeros(len(logits), dtype=torch.bool, device=logits.device)
+
+        logits, _, layers, declined = self.model.run_batch_until(ids, mask, None if self.stop is None else self.stop.batch, decline)
         return logits.argmax(dim=-1).cpu().numpy(), declined.cpu().numpy(), layers.cpu().numpy()
 
 
-# A system that checks every exit's confidence but is never confident enough to stop, so it gives
-# the full model's answers: its extra time over the full model is the cost of checking the exits.
+# Two controls on the two-stage model, which both give the full model's answers. The first runs
+# every exit but never reads one back; the second reads every exit's confidence but is never
+# confident enough to stop. Against the full model, they show what running and reading the exits cost.
+NO_CHECK = "every exit run, none read, declining by distance"
 CHECK_ONLY = "every exit checked, none taken, declining by distance"
 
 
@@ -92,8 +103,10 @@ def responder(name: str, seed: int, system: str, model: MultiExitModel, run: dic
     """Build a system from the evaluation's results for this model and seed, and its saved Gaussians."""
     fitted = {key: torch.tensor(value, dtype=torch.float32, device=device) for key, value in run["fitted"].items()}  # Apple's GPU has no float64
     gaussians = torch.load(gaussians_path(name, seed), map_location=device, weights_only=True)
-    if system == CHECK_ONLY:
+    if system in (NO_CHECK, CHECK_ONLY):
         decline = Decline("distance", fitted["temperatures"], fitted["lowest_confidence"], fitted["largest_distance"], gaussians["means"], gaussians["whiten"])
+        if system == NO_CHECK:
+            return Responder(model, "none", NeverStop(), decline)
         return Responder(model, "confidence", ConfidenceStop(fitted["temperatures"], 2.0), decline)  # no probability reaches 2
     rule, decline_by = system.split(" exit, declining by ")
     decline = Decline(decline_by, fitted["temperatures"], fitted["lowest_confidence"], fitted["largest_distance"], gaussians["means"], gaussians["whiten"])
@@ -105,21 +118,30 @@ def responder(name: str, seed: int, system: str, model: MultiExitModel, run: dic
     return Responder(model, rule, stop, decline)
 
 
-def offline_decisions(name: str, seed: int, system: str, run: dict, rows: list[int]) -> list[tuple[int, bool, int]]:
-    """What the evaluation decided for the same requests, from the saved outputs."""
+def offline(name: str, seed: int, system: str, run: dict, rows: list[int]) -> tuple[list[tuple[int, bool, int]], float]:
+    """What the evaluation decided for the same requests, from the saved outputs, and the GFLOPs
+    those decisions cost on average, counted as the evaluation counts them."""
     exits, sets, _ = read(outputs_path(name, seed))
     test = sets["test"].rows(np.array(rows))
     fitted = Fitted(*(np.array(run["fitted"][key]) for key in ("temperatures", "lowest_confidence", "largest_distance")))
-    if system == CHECK_ONLY:
+    runs_every_exit = system in (NO_CHECK, CHECK_ONLY)
+    if runs_every_exit:
         system = "last exit, declining by distance"
     rule, decline_by = system.split(" exit, declining by ")
+    setting = run["systems"][system]["setting"]
+    if setting is None:
+        rule = "last"
     probs = fitted.probabilities(test)
-    index = rule_exits(rule, run["systems"][system]["setting"] if rule != "last" else "last", probs, test.distances, fitted)
+    index = rule_exits(rule, setting if rule != "last" else "last", probs, test.distances, fitted)
     declined = declined_at(decline_by, index, test, probs, fitted)
     if rule == "gated":
         declined &= index == len(exits) - 1
     intents = probs[np.arange(len(index)), index].argmax(axis=1)
-    return [(int(i), bool(d), int(exits[e])) for i, d, e in zip(intents, declined, index)]
+    layers = exits[index]
+    checked = np.full(len(index), len(exits)) if runs_every_exit else (np.ones(len(index)) if rule == "last" else np.searchsorted(exits, layers, side="right"))
+    gates = checked if rule == "gated" else np.full(len(index), int(decline_by == "distance"))
+    flops = request_flops(test.pieces, layers, checked, gates, probs.shape[2])
+    return [(int(i), bool(d), int(exits[e])) for i, d, e in zip(intents, declined, index)], float(flops.mean() / 1e9)
 
 
 def summary(seconds: list[float]) -> dict:
@@ -128,10 +150,16 @@ def summary(seconds: list[float]) -> dict:
     return {"mean_ms": float(ms.mean()), "median_ms": float(np.median(ms)), "p90_ms": float(np.percentile(ms, 90)), "p99_ms": float(np.percentile(ms, 99))}
 
 
-def rotated(items: list, round_number: int) -> list:
-    """The items in an order that shifts by one each round, so each takes every place in turn."""
-    shift = round_number % len(items)
+def rotated(items: list, round_number: int, rounds: int) -> list:
+    """The items in an order shifted by an equal share of their number each round, so that over
+    the rounds each item is timed early, in the middle and late."""
+    shift = round_number * len(items) // rounds
     return items[shift:] + items[:shift]
+
+
+def agreement(decisions: list, expected: list) -> float:
+    """The share of decisions that match the evaluation's for the same requests."""
+    return float(np.mean([a == b for a, b in zip(decisions, expected, strict=True)]))
 
 
 def time_one_at_a_time(system: Responder, rows: list[list[int]], warmup: int, clock=time.perf_counter) -> tuple[list[float], list]:
@@ -202,11 +230,11 @@ def load_average():
 
 
 def cpu_idle():
-    """The share of processor time left idle over the last second, in %, from macOS's `top`; None
+    """The share of processor time left idle over the last few seconds, in %, from macOS's `top`; None
     elsewhere. macOS counts many briefly runnable threads in its load average, so on a quiet Mac
     the load can stay well above the number of busy cores, and idle time is the better guide."""
     try:
-        sampled = subprocess.run(["top", "-l", "2", "-s", "1", "-n", "0"], capture_output=True, text=True, check=True, timeout=30).stdout
+        sampled = subprocess.run(["top", "-l", "2", "-s", str(config.BENCHMARK_IDLE_SECONDS), "-n", "0"], capture_output=True, text=True, check=True, timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     usage = [line for line in sampled.splitlines() if line.startswith("CPU usage:")]
@@ -216,13 +244,52 @@ def cpu_idle():
         return None
 
 
+def power_mode():
+    """The energy mode macOS's `pmset` reports (0 is automatic, 1 low power, 2 high power), or None."""
+    try:
+        settings = subprocess.run(["pmset", "-g"], capture_output=True, text=True, check=True).stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    for line in settings:
+        name, *value = line.split()
+        if name in ("powermode", "lowpowermode") and value and value[0].isdigit():
+            return f"{name} {value[0]}"
+    return None
+
+
 def conditions() -> dict:
-    """How the machine is running right now: its power source, load and idle processor time."""
-    return {"power": power_source(), "load_average_1_min": load_average(), "cpu_idle_percent": cpu_idle(), "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    """How the machine is running at this moment: its power source and energy mode, its load, and
+    the processor time left idle over the last few seconds."""
+    return {"power": power_source(), "power_mode": power_mode(), "load_average_1_min": load_average(), "cpu_idle_percent": cpu_idle(), "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def benchmark(data: Dataset, tokenizer, seeds, devices, report=print) -> dict:
-    """Time every system in `config.BENCHMARK_SYSTEMS` for each seed and device."""
+def suitable(now: dict) -> bool:
+    """Whether the machine is fit to time on: on mains power, with enough processor time idle.
+    Where the system won't say, it doesn't count against the machine."""
+    busy = now["cpu_idle_percent"] is not None and now["cpu_idle_percent"] < config.BENCHMARK_MIN_IDLE
+    return now["power"] in (None, "AC Power") and not busy
+
+
+def settled(now: dict) -> dict:
+    """The machine's conditions once it is fit to time on, waiting up to
+    `config.BENCHMARK_SETTLE_SECONDS` for a passing burst of other work, such as a scheduled scan,
+    to end. Returns the last reading, fit or not."""
+    deadline = time.monotonic() + config.BENCHMARK_SETTLE_SECONDS
+    while not suitable(now) and time.monotonic() < deadline:
+        time.sleep(5)  # where idle time can't be sampled, a reading comes back at once
+        now = conditions()
+    return now
+
+
+def described(now: dict) -> str:
+    return f"on {now['power']} with {now['cpu_idle_percent']}% of its processor time idle"
+
+
+def benchmark(data: Dataset, tokenizer, seeds, devices, anyway: bool = False, report=print) -> dict:
+    """Time every system in `config.BENCHMARK_SYSTEMS` for each seed and device. Unless `anyway`
+    is set, it waits for the machine to settle if it is on battery or busy before or after any
+    device's timings, and stops if it doesn't, since those timings could not be compared with the
+    rest."""
     evaluation = json.loads((config.RESULTS_DIR / "evaluation_seeds.json").read_text())["runs"]
     chosen = sample(data.test.labels, config.BENCHMARK_REQUESTS, config.BENCHMARK_SAMPLE_SEED)
     rows = pieces(tokenizer, [data.test.texts[i] for i in chosen])
@@ -233,32 +300,40 @@ def benchmark(data: Dataset, tokenizer, seeds, devices, report=print) -> dict:
         models = {name: load_model(checkpoint_path(name, seed))[0] for name in dict(config.BENCHMARK_SYSTEMS)}
         fingerprints = {name: sha256_of(checkpoint_path(name, seed)) for name in models}
         for device in devices:
-            records.append({"seed": seed, "device": device, "before": conditions()})
+            minutes = config.BENCHMARK_SETTLE_SECONDS / 60
+            record = {"seed": seed, "device": device, "before": conditions()}
+            if not anyway and not suitable(record["before"]):
+                report(f"Waiting up to {minutes:g} minutes before seed {seed} on {device}: the machine is {described(record['before'])}.")
+                record["busy_before"], record["before"] = record["before"], settled(record["before"])
+                if not suitable(record["before"]):
+                    raise SystemExit(f"Stopped before seed {seed} on {device}: the machine was still {described(record['before'])}. Run make benchmark again when it is on mains power and quiet.")
+            records.append(record)
             systems = []
             for name, system in config.BENCHMARK_SYSTEMS:
                 run = evaluation[name][str(seed)]
                 if run["checkpoint_sha256"] != fingerprints[name]:
                     raise ValueError(f"{name}, seed {seed}: its checkpoint changed after it was evaluated; run make evaluate first")
                 models[name].to(device)
-                systems.append((f"{name}, {system}", responder(name, seed, system, models[name], run, torch.device(device)), offline_decisions(name, seed, system, run, chosen)))
+                expected, gflops = offline(name, seed, system, run, chosen)
+                systems.append((f"{name}, {system}", responder(name, seed, system, models[name], run, torch.device(device)), expected, gflops))
             # Batches shrink to sizes not seen before, and Apple's GPU compiles its code for each new
             # shape the first time, so one untimed pass over the sample in batches comes first.
-            for _, system, _ in systems:
+            for _, system, _, _ in systems:
                 time_in_batches(system, rows, config.BENCHMARK_BATCH)
             timings = {label: [] for label, *_ in systems}
             rates = {label: [] for label, *_ in systems}
+            agreements = {label: [] for label, *_ in systems}
             for round_number in range(config.BENCHMARK_ROUNDS):
-                for label, system, expected in rotated(systems, round_number):
+                for label, system, expected, _ in rotated(systems, round_number, config.BENCHMARK_ROUNDS):
                     seconds, decisions = time_one_at_a_time(system, rows, config.BENCHMARK_WARMUP)
                     rate, batch_decisions = time_in_batches(system, rows, config.BENCHMARK_BATCH)
                     timings[label].append(seconds)
                     rates[label].append(rate)
-                    if round_number == 0:
-                        agreement = float(np.mean([a == b for a, b in zip(decisions, expected)]))
-                        batch_agreement = float(np.mean([a == b for a, b in zip(batch_decisions, expected)]))
-                        results[label].setdefault(device, {"seeds": {}})["seeds"][str(seed)] = {"agreement_with_evaluation": min(agreement, batch_agreement)}
-            for label, system, _ in systems:
-                entry = results[label][device]["seeds"][str(seed)]
+                    agreements[label] += [agreement(decisions, expected), agreement(batch_decisions, expected)]
+            for label, system, _, gflops in systems:
+                entry = results[label].setdefault(device, {"seeds": {}})["seeds"].setdefault(str(seed), {})
+                entry["agreement_with_evaluation"] = min(agreements[label])
+                entry["gflops"] = gflops
                 entry["one_at_a_time"] = summary([s for one_round in timings[label] for s in one_round])
                 entry["rounds"] = [summary(one_round) for one_round in timings[label]]
                 # Each batched pass is short, so a passing disturbance moves it a lot: take the middle round.
@@ -266,8 +341,13 @@ def benchmark(data: Dataset, tokenizer, seeds, devices, report=print) -> dict:
                 entry["batched_rounds"] = rates[label]
                 entry["weights_mb"] = sum(p.numel() * p.element_size() for p in system.model.parameters()) / 1e6
                 report(f"{label}, seed {seed}, {device}: median {entry['one_at_a_time']['median_ms']:.2f} ms one at a time, {entry['batched_requests_per_second']:.0f} requests a second in batches of {config.BENCHMARK_BATCH}")
-            records[-1]["after"] = conditions()
-        del models
+            record["after"] = conditions()
+            if not anyway and not suitable(record["after"]):
+                report(f"Waiting up to {minutes:g} minutes after seed {seed} on {device}: the machine is {described(record['after'])}.")
+                record["settled_after"] = settled(record["after"])
+                if not suitable(record["settled_after"]):
+                    raise SystemExit(f"Stopped after seed {seed} on {device}: the machine stayed {described(record['settled_after'])}, so its timings may be disturbed. Run make benchmark again when it is on mains power and quiet.")
+        del models, systems
         if "mps" in devices:
             torch.mps.empty_cache()
     for label, by_device in results.items():
@@ -281,6 +361,8 @@ def benchmark(data: Dataset, tokenizer, seeds, devices, report=print) -> dict:
             entry["summary"]["batched_requests_per_second"] = {"mean": float(np.mean(rates)), "std": float(np.std(rates, ddof=1)) if len(rates) > 1 else 0.0}
             entry["summary"]["lowest_agreement_with_evaluation"] = min(s["agreement_with_evaluation"] for s in per_seed)
             entry["summary"]["weights_mb"] = per_seed[0]["weights_mb"]
+            flops = [s["gflops"] for s in per_seed]
+            entry["summary"]["gflops"] = {"mean": float(np.mean(flops)), "std": float(np.std(flops, ddof=1)) if len(flops) > 1 else 0.0}
     return {
         "machine": machine(),
         "settings": {
@@ -320,13 +402,12 @@ def main(argv=None) -> None:
     parser.add_argument("--anyway", action="store_true", help="time even on battery power or a busy machine")
     args = parser.parse_args(argv)
     now = conditions()
-    busy = now["cpu_idle_percent"] is not None and now["cpu_idle_percent"] < config.BENCHMARK_MIN_IDLE
-    if not args.anyway and (now["power"] not in (None, "AC Power") or busy):
-        raise SystemExit(f"Not timing: the machine is on {now['power']} with {now['cpu_idle_percent']}% of its processor time idle. Plug it in and stop other heavy work, or pass --anyway.")
+    if not args.anyway and not suitable(now):
+        raise SystemExit(f"Not timing: the machine is {described(now)}. Plug it in and stop other heavy work, or pass --anyway.")
     data = load(fetch(config.CLINC_FULL))
     check_counts(data)
     tokenizer = load_tokenizer(fetch(config.BERT_FILES["tokenizer.json"]), config.MAX_PIECES)
-    results = benchmark(data, tokenizer, args.seeds, args.devices)
+    results = benchmark(data, tokenizer, args.seeds, args.devices, args.anyway)
     config.RESULTS_DIR.mkdir(exist_ok=True)
     path = config.RESULTS_DIR / "benchmark.json"
     path.write_text(json.dumps(results, indent=1))

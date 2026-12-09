@@ -313,32 +313,38 @@ Results are reported as the mean and spread across the five seeds. `make evaluat
 
 ## Timing the models
 
-**Decision.** `make benchmark` times eleven systems on this MacBook Pro, every one declining by distance with the settings the evaluation chose for its seed:
+**Decision.** `make benchmark` times twelve systems on this MacBook Pro, every one declining by distance with the settings the evaluation chose for its seed:
 - the full model;
-- the two-stage model checking every exit's confidence but never stopping early, which gives exactly the full model's answers;
+- two controls on the two-stage model, which give exactly the full model's answers: one runs every exit but never reads one back, and one reads every exit's confidence but is never confident enough to stop;
 - the two-stage and joint models with the confidence and gated rules;
 - the five shallow models.
 
 For each of the five seeds, on the CPU with 8 threads and on Apple's GPU through PyTorch's MPS backend, both in 32-bit floating point, it times a fixed sample of 1,000 test requests, 818 in scope and 182 out of scope, in the test split's mix:
-- **one at a time**: from the request's word pieces on the CPU to its intent and decision back on the CPU, after 50 untimed requests, in 3 rounds whose order of systems rotates;
-- **in batches of 64**, in the sample's order, with each request dropped from its batch once its exit rule accepts it, timed in the same rotating rounds. The batches shrink to sizes not seen before, and Apple's GPU compiles its code for each new shape the first time, so every system first makes one untimed pass over the sample in batches. A batched pass is short, so a passing disturbance moves it a lot; each seed's figure is the middle of its three rounds.
+- **one at a time**: from the request's word pieces on the CPU to its intent and decision back on the CPU, after 50 untimed requests, in 3 rounds whose order shifts by a third of the systems each time, so that no system is always timed early or late;
+- **in batches of 64**, in the sample's order, with each request dropped from its batch once its exit rule accepts it and declined at the exit that answered it, timed in the same rounds. Every system first makes one untimed pass in batches. A batched pass is short, so a passing disturbance moves it a lot; each seed's figure is the middle of its three rounds.
 
-It checks every decision made while timing against the evaluation's decision for the same request, and records the machine, the operating system, the Python and PyTorch versions, the threads, the power source, the load and the idle processor time, before and after each device's timings. It refuses to start on battery power or with less than 70% of processor time idle.
+Reading a value back from Apple's GPU makes the CPU wait for it, so the batched code reads one number at each exit, how many requests finished there, and picks out the finished and remaining requests by position. Without a rule, only the last exit runs.
+
+It checks every decision made while timing, in every round, against the evaluation's decision for the same request, and counts the FLOPs of those decisions on the same 1,000 requests, so that time and FLOPs describe the same work. It records the machine, the operating system, the Python and PyTorch versions, the threads, and, from 15-second samples just before and after each device's timings, the power source, the energy mode, the load and the idle processor time. It refuses to start on battery power or with less than 70% of processor time idle. If either is found before or after any device's timings, it waits up to ten minutes for the machine to settle, and stops without writing results if it doesn't, since a disturbed pass can't be compared with the rest; it keeps the readings that made it wait.
 
 **Why.**
-- FLOPs count arithmetic, but not the cost of checking an exit, of Python running each layer, or of the device waiting for each decision. In HashEE's measurements, FastBERT's 3.5-fold saving in FLOPs gave 2.0 times the throughput ([Sun and others, 2022](https://aclanthology.org/2022.findings-acl.189/), Table 5). Only time shows what a reader would feel.
-- One request at a time is how an assistant answers its users. DeeBERT, PABEE and The Right Tool for the Job timed at that batch size too, on server GPUs.
-- Batches use the hardware better. A batch shrinks as requests exit, but every layer still runs on all the requests left, so early exits may save less there.
-- The system that checks every exit but never stops shows what the checks cost on their own: the difference between its time and the full model's.
-- Checking the decisions shows that the system timed is the system evaluated.
-- Rotating the order spreads slow changes in the machine's speed, from heat or background work, evenly over the systems.
-- macOS counts many briefly runnable threads in its load average, so on a quiet Mac the load can stay well above the number of busy cores; idle processor time is the better guide.
+- FLOPs count arithmetic, but not the cost of reading an exit's answer, of Python running each layer, or of the device waiting for each decision. Only time shows what a user would feel.
+- One request at a time is how an assistant answers its users. DeeBERT, PABEE and The Right Tool for the Job timed at that batch size too, on Nvidia GPUs.
+- Batches use the hardware better. A batch shrinks as requests exit, but every layer still runs on all the requests left, so early exits may save less there. [Sun and others (2022)](https://aclanthology.org/2022.findings-acl.189/) measured the largest throughput on an Nvidia GeForce RTX 3090, at the batch size that gave it: FastBERT's 3.5-fold saving in FLOPs gave 2.0 times the throughput on SNLI and 3.1 times on IMDb (Table 5).
+- The two controls split what checking exits costs: running the exits' small classifiers, and waiting to read their answers.
+- Checking the decisions shows that the system timed is the system evaluated, and counting FLOPs on the timed requests compares time and FLOPs on the same work.
+- Shifting the order spreads slow changes in the machine's speed, from heat or background work, over the systems.
+- On this Mac, the load average stayed between about 3 and 10 while the processors were 75% to 80% idle, so idle time is the better guide here.
+- On this Mac, the security software's scheduled scans sometimes took idle time just below 70% between two devices' timings. Waiting for such a burst to end keeps it out of the timings without giving up the run.
+- On this Mac, the first batched pass was slower for the early-exit rules in a trial run, while the GPU met new batch sizes; the untimed pass removes that from the timings.
 
 **Alternatives.**
 - **PyTorch's `torch.utils.benchmark.Timer`**, which repeats one fixed statement many times. An early exit's work changes from request to request, so I time each request myself; reading the answer back as a number waits for the device to finish.
 - **Timing whole passes** over the sample, which would hide the spread between requests.
-- **Half precision on the GPU**, which is faster but changes the answers, so the evaluation's numbers would no longer hold.
+- **Half precision on the GPU**, which could be faster, though I haven't tested it, and changes the answers, so the evaluation's numbers would no longer hold.
 - **Compiling the model** with `torch.compile`, which could cut Python's overhead; I list it in [docs/future_work.md](future_work.md).
 
-**Uncertain.** The timings hold only for this machine, its software versions and its background work, which the results record. Cursor, which I work in, runs alongside, and so does the machine's security software; rotating the order spreads their effect, but can't remove it.
-
+**Uncertain.**
+- The timings hold only for this machine, its software versions, its background work and this implementation, which makes every stopping decision on the CPU in a Python loop. Another implementation, such as one that decides on the GPU, could change the GPU's results.
+- A 70% idle floor still allows about three cores of other work beside an 8-thread run. Cursor, which I work in, and the machine's security software ran alongside, with the screen on; shifting the order spreads their effect, but can't remove it.
+- On the GPU, the systems that read every exit back varied more from round to round than the full model. Drawing the screen uses the GPU too, which may explain it; I haven't tested that.

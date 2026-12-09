@@ -30,6 +30,8 @@ def test_the_latency_chart_is_drawn_from_the_committed_timings(tmp_path):
     times = {label: timings["systems"][label]["cpu"]["summary"]["mean_ms"]["mean"] for label in ("full, last exit, declining by distance", "two_stage, confidence exit, declining by distance")}
     share = times["two_stage, confidence exit, declining by distance"] / times["full, last exit, declining by distance"]
     assert f"takes {share:.0%} of the full model's time on the CPU" in titles["latency"]
+    flops = {label: timings["systems"][label]["cpu"]["summary"]["gflops"]["mean"] for label in times}
+    assert f"only {flops['two_stage, confidence exit, declining by distance'] / flops['full, last exit, declining by distance']:.0%} of its FLOPs on the same requests" in titles["latency"]
 
 
 def test_a_title_whose_claim_no_longer_holds_is_refused(tmp_path):

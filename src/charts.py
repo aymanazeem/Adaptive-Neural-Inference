@@ -246,7 +246,7 @@ def latency(summary: dict, timings: dict, path) -> tuple[str, list]:
         checked = f"two_stage, every exit checked, none taken, {DECLINE}"
         if checked in systems:
             cx, cdx = time_of(checked, device)
-            axes.errorbar(cx, y, xerr=cdx, fmt="x", markersize=10, color=COLOURS["two_stage"], label="Two-stage model checking every exit, never stopping")
+            axes.errorbar(cx, y, xerr=cdx, fmt="x", markersize=10, color=COLOURS["two_stage"], label="Two-stage model reading every exit, never stopping early")
         shallow = [(time_of(f"{name}, last exit, {DECLINE}", device), accuracy_of(f"{name}, last exit, {DECLINE}")) for name in SHALLOW if f"{name}, last exit, {DECLINE}" in systems]
         axes.errorbar([t[0] for t, _ in shallow], [a[0] for _, a in shallow], xerr=[t[1] for t, _ in shallow], yerr=[a[1] for _, a in shallow], fmt="-D", color=COLOURS["shallow"], label="Shallow models, the first 2 to 10 layers")
         for model in NAMES:
@@ -260,15 +260,17 @@ def latency(summary: dict, timings: dict, path) -> tuple[str, list]:
         axes.set_ylabel("In-scope accuracy (%)")
         axes.grid(alpha=0.3)
     panels[0][-1].legend(fontsize=7, loc="lower right")
-    full_flops = measured(summary, *FULL)["gflops_in_scope"]
-    fixed_flops = measured(summary, "two_stage", f"confidence exit, {DECLINE}")["gflops_in_scope"]
-    shares = {device: time_of(f"two_stage, confidence exit, {DECLINE}", device)[0] / time_of(f"full, last exit, {DECLINE}", device)[0] for device in devices}
-    flops_share = mean(fixed_flops) / mean(full_flops)
+    def flops_of(label):  # counted on the very requests timed, which include out-of-scope ones
+        return systems[label][devices[0]]["summary"]["gflops"]["mean"]
+
+    fixed, full = f"two_stage, confidence exit, {DECLINE}", f"full, last exit, {DECLINE}"
+    shares = {device: time_of(fixed, device)[0] / time_of(full, device)[0] for device in devices}
+    flops_share = flops_of(fixed) / flops_of(full)
     places = {"cpu": "the CPU", "mps": "Apple's GPU"}
     parts = [f"{shares[device]:.0%}" + (" of the full model's time" if i == 0 else "") + f" on {places[device]}" for i, device in enumerate(devices)]
     title = (
         f"One request at a time, stopping at the first confident exit, the two-stage model takes {' and '.join(parts)}, "
-        f"though it needs only {flops_share:.0%} of its FLOPs (mean time per request)"
+        f"though it needs only {flops_share:.0%} of its FLOPs on the same requests (mean time per request)"
     )
     figure.suptitle(title, fontsize=10.5, x=0.01, ha="left", wrap=True)
     figure.tight_layout()

@@ -5,6 +5,8 @@
 PYTHON ?= python3
 PY := ./.venv/bin/python
 PIP := ./.venv/bin/pip
+# print progress as it happens, even through a pipe such as `tee`
+export PYTHONUNBUFFERED := 1
 
 .PHONY: help install data train evaluate benchmark charts test smoke clean
 
@@ -14,7 +16,7 @@ help:
 	@echo "  data      download CLINC150 and BERT at pinned versions, check their fingerprints, and summarise the data and the network"
 	@echo "  train     fine-tune every model with every seed, then save what each exit says (hours, on Apple's GPU)"
 	@echo "  evaluate  choose every setting on validation data, then judge every model on the test requests"
-	@echo "  benchmark time every model answering requests on the CPU and Apple's GPU (about an hour; on mains power, with other work stopped)"
+	@echo "  benchmark time every model answering requests on the CPU and Apple's GPU (about an hour and a half; on mains power, with other work stopped)"
 	@echo "  charts    draw the README's charts from the evaluation's and benchmark's results"
 	@echo "  test      run the test suite"
 	@echo "  smoke     run the whole pipeline at toy scale on the CPU, in a throwaway folder, in under a minute"

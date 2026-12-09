@@ -71,7 +71,7 @@ def test_a_shrinking_batch_answers_each_request_as_it_would_alone():
         first = torch.softmax(model(IDS, MASK)[0][:, 0], dim=-1).max(dim=-1).values
     for threshold in (0.0, (first.min() + first.max()).item() / 2, 1.1):  # all stop, some stop, none stop early
         stop = confident(threshold)
-        logits, cls, layers = model.run_batch_until(IDS, MASK, stop)
+        logits, cls, layers, _ = model.run_batch_until(IDS, MASK, stop)
         for row in range(len(IDS)):
             alone = IDS[row : row + 1, MASK[row]]
             expected_logits, expected_cls, depth = model.answer(alone, lambda *seen: bool(stop(*seen)[0]))
@@ -80,6 +80,35 @@ def test_a_shrinking_batch_answers_each_request_as_it_would_alone():
             torch.testing.assert_close(cls[row], expected_cls[0], atol=1e-5, rtol=1e-4)
         if 0.0 < threshold < 1.0:
             assert layers.min() == 1 and layers.max() > 1  # the batch shrank part way
+
+
+def test_the_batch_shrinks_as_requests_finish_and_declines_are_made_where_they_stop():
+    model = build()
+    with torch.no_grad():
+        first = torch.softmax(model(IDS, MASK)[0][:, 0], dim=-1).max(dim=-1).values
+    seen = []
+    for layer in model.encoder.layers:
+        layer.register_forward_hook(lambda module, args, output: seen.append(output.shape[0]))
+    asked = []
+    decline = lambda position, logits, cls: asked.append((position, len(logits))) or torch.full((len(logits),), position == 0)  # noqa: E731
+    _, _, layers, declined = model.run_batch_until(IDS, MASK, confident((first.min() + first.max()).item() / 2), decline)
+    stopped_early = int((layers == 1).sum())
+    assert seen[0] == 3 and seen[1] == 3 - stopped_early < 3  # the layers above the first exit run on fewer requests
+    assert asked[0] == (0, stopped_early) and sum(n for _, n in asked) == 3
+    assert torch.equal(declined, layers == 1)  # each request was declined at the exit that answered it
+
+
+def test_without_a_rule_only_the_last_exit_runs():
+    model = build()
+    ran = []
+    for index, head in enumerate(model.exits):
+        head.register_forward_hook(lambda *_, index=index: ran.append(index))
+    logits, _, depth = model.answer(IDS[:1], None)
+    model.run_batch_until(IDS, MASK, None)
+    model.run_batch_until(IDS, MASK, lambda *_: None)  # every exit runs, but nothing is read back or stopped
+    assert depth == 3 and ran == [2, 2, 0, 1, 2]
+    with torch.no_grad():
+        assert torch.equal(logits, model(IDS[:1])[0][:, -1])
 
 
 def test_the_rule_sees_the_exit_scores_and_cls_vector():

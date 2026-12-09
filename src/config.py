@@ -170,7 +170,8 @@ ECE_BINS = 15
 
 # The timing benchmark. It times a fixed sample of test requests, in the test split's mix of
 # in-scope and out-of-scope requests: one at a time, after a warm-up, in rounds whose order
-# rotates; then in batches. On the CPU it uses the benchmark machine's 8 performance cores.
+# rotates; then in batches. On the CPU it uses 8 threads, as many as the benchmark machine has
+# performance cores, though macOS decides which cores run them.
 BENCHMARK_REQUESTS = 1000
 BENCHMARK_SAMPLE_SEED = 0
 BENCHMARK_WARMUP = 50
@@ -179,14 +180,20 @@ BENCHMARK_THREADS = 8
 BENCHMARK_BATCH = 64
 BENCHMARK_DEVICES = ("cpu", "mps")
 
-# Timing refuses to start on battery power, or with less than this share of processor time idle.
+# Timing refuses to start on battery power or with less than this share of processor time idle,
+# measured over this many seconds. Before and after each device's timings it waits up to this long
+# for the machine to settle, and stops if it hasn't.
 BENCHMARK_MIN_IDLE = 70.0
+BENCHMARK_IDLE_SECONDS = 15
+BENCHMARK_SETTLE_SECONDS = 600
 
-# The systems timed, all declining by distance: the full model; the two-stage model checking every
-# exit but never stopping early, which gives the full model's answers at the cost of the checks;
-# each multi-exit model with the confidence and gated rules; and the shallow models.
+# The systems timed, all declining by distance: the full model; two controls on the two-stage model
+# that give the full model's answers, one running every exit without reading any, one reading
+# every exit without stopping; each multi-exit model with the confidence and gated rules; and the
+# shallow models.
 BENCHMARK_SYSTEMS = (
     ("full", "last exit, declining by distance"),
+    ("two_stage", "every exit run, none read, declining by distance"),
     ("two_stage", "every exit checked, none taken, declining by distance"),
     ("two_stage", "confidence exit, declining by distance"),
     ("two_stage", "gated exit, declining by distance"),
