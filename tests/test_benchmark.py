@@ -1,5 +1,6 @@
 import itertools
 import json
+import time
 
 import numpy as np
 import pytest
@@ -70,12 +71,58 @@ def test_machine_details_survive_missing_tools(monkeypatch):
     details, now = machine(), benchmark.conditions()
     assert details["chip"] is None and details["python"] and details["torch"] == torch.__version__
     assert power_source() is None and now["cpu_idle_percent"] is None and now["power_mode"] is None
+    assert benchmark.described(now) == "on unknown power with an unknown share of its processor time idle"
+
+
+def test_the_energy_mode_survives_blank_lines_and_prefers_powermode(monkeypatch):
+    settings = "System-wide power settings:\n\nCurrently in use:\n lowpowermode         0\n powermode            2\n"
+    monkeypatch.setattr(benchmark.subprocess, "run", lambda *args, **kwargs: type("Done", (), {"stdout": settings})())
+    assert benchmark.power_mode() == "powermode 2"
 
 
 def test_idle_time_is_read_from_tops_last_sample(monkeypatch):
     sampled = "Load Avg: 7.0\nCPU usage: 50.0% user, 10.0% sys, 40.0% idle\nLoad Avg: 7.0\nCPU usage: 14.2% user, 6.7% sys, 79.1% idle\n"
     monkeypatch.setattr(benchmark.subprocess, "run", lambda *args, **kwargs: type("Done", (), {"stdout": sampled})())
     assert benchmark.cpu_idle() == 79.1
+
+
+class Untouchable:
+    """Stands for an exit's answer that must not be looked at."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"looked at .{name}")
+
+    def __len__(self):
+        raise AssertionError("looked at its length")
+
+    def __bool__(self):
+        raise AssertionError("read it")
+
+    def __getitem__(self, key):
+        raise AssertionError("indexed it")
+
+
+def test_the_no_read_control_never_looks_at_an_exits_answer():
+    never = NeverStop()
+    assert never(0, Untouchable(), Untouchable()) is False and never.batch(0, Untouchable(), Untouchable()) is None
+
+
+def test_the_no_read_control_reads_back_no_more_values_than_the_last_exit_alone(monkeypatch):
+    torch.manual_seed(0)
+    model = MultiExitModel(TINY, 5, (1, 2, 3)).eval()
+    ids, mask = pad([[2, 7, 8, 3], [2, 9, 3]])
+    reads = []
+    for name in ("__bool__", "__int__", "__float__", "__index__", "item", "tolist", "numpy"):
+        real = getattr(torch.Tensor, name)
+        monkeypatch.setattr(torch.Tensor, name, lambda self, *args, _real=real, **kwargs: reads.append(1) or _real(self, *args, **kwargs))
+    counts = []
+    for stop in (None, NeverStop()):
+        reads.clear()
+        model.answer(ids[:1], stop)
+        model.run_batch_until(ids, mask, None if stop is None else stop.batch)
+        counts.append(len(reads))
+    monkeypatch.undo()
+    assert counts[1] == counts[0]
 
 
 @pytest.fixture
@@ -180,6 +227,7 @@ def test_the_systems_built_from_the_evaluation_make_its_decisions_and_cost_its_f
     threads = torch.get_num_threads()
     results = benchmark.benchmark(data, tokenizer, [0], ["cpu"], report=lambda _: None)
     torch.set_num_threads(threads)
+    assert "discarded_passes" not in results and [set(record) for record in results["conditions"]] == [{"seed", "device", "before", "after"}]
     entries = {label.split(", ", 1)[1] if label.startswith("two_stage") else "full": by_device["cpu"]["seeds"]["0"] for label, by_device in results["systems"].items()}
     assert all(entry["agreement_with_evaluation"] == 1.0 for entry in entries.values())
     flops = {name: entry["gflops"] for name, entry in entries.items()}
@@ -189,6 +237,25 @@ def test_the_systems_built_from_the_evaluation_make_its_decisions_and_cost_its_f
     assert any(layers < 3 for _, _, layers in decisions) and any(declined and layers == 3 for _, declined, layers in decisions)
     confident, _ = benchmark.offline("two_stage", 0, "confidence exit, declining by distance", runs["two_stage"]["0"], every)
     assert confident != decisions  # the two rules' settings lead to different decisions
+
+
+def test_a_timed_decision_that_goes_wrong_only_in_a_later_round_is_reported(evaluated, monkeypatch):
+    data, tokenizer, _ = evaluated
+    real, calls = benchmark.time_one_at_a_time, []
+
+    def wrong_after_the_first_round(system, rows, warmup, clock=time.perf_counter):
+        seconds, decisions = real(system, rows, warmup, clock)
+        calls.append(system)
+        if len(calls) > len(config.BENCHMARK_SYSTEMS):  # the first round times each system once
+            intent, declined, layers = decisions[-1]
+            decisions = decisions[:-1] + [(intent + 1, declined, layers)]
+        return seconds, decisions
+
+    monkeypatch.setattr(benchmark, "time_one_at_a_time", wrong_after_the_first_round)
+    threads = torch.get_num_threads()
+    results = benchmark.benchmark(data, tokenizer, [0], ["cpu"], report=lambda _: None)
+    torch.set_num_threads(threads)
+    assert all(by_device["cpu"]["summary"]["lowest_agreement_with_evaluation"] < 1.0 for by_device in results["systems"].values())
 
 
 def test_a_timed_decision_that_differs_from_the_evaluations_is_reported(evaluated, monkeypatch):
@@ -212,7 +279,7 @@ BUSY = {**QUIET, "cpu_idle_percent": 50.0}
 BATTERY = {**QUIET, "power": "Battery Power"}
 
 
-@pytest.mark.parametrize("readings, stopped", [(lambda: itertools.repeat(BUSY), "Stopped before seed 0 on cpu"), (lambda: itertools.chain([QUIET], itertools.repeat(BATTERY)), "Stopped after seed 0 on cpu")])
+@pytest.mark.parametrize("readings, stopped", [(lambda: itertools.repeat(BUSY), "Stopped before seed 0 on cpu"), (lambda: itertools.cycle([QUIET, BATTERY]), "Stopped after seed 0 on cpu")])
 def test_timing_stops_if_the_machine_stays_busy_or_on_battery(evaluated, monkeypatch, readings, stopped):
     data, tokenizer, _ = evaluated
     sequence = readings()
@@ -224,14 +291,17 @@ def test_timing_stops_if_the_machine_stays_busy_or_on_battery(evaluated, monkeyp
     torch.set_num_threads(threads)
 
 
-def test_timing_waits_for_a_passing_burst_of_other_work_and_keeps_its_readings(evaluated, monkeypatch):
+def test_timing_waits_for_a_passing_burst_and_times_again_after_a_disturbed_pass(evaluated, monkeypatch):
     data, tokenizer, _ = evaluated
-    sequence = iter([BUSY, BUSY, QUIET, BATTERY, QUIET])
+    sequence = iter([BUSY, BUSY, QUIET, BATTERY, QUIET, QUIET])
     monkeypatch.setattr(benchmark, "conditions", lambda: next(sequence))
     monkeypatch.setattr(benchmark.time, "sleep", lambda seconds: None)
-    waits = []
+    lines = []
     threads = torch.get_num_threads()
-    results = benchmark.benchmark(data, tokenizer, [0], ["cpu"], report=lambda line: waits.append(line) if line.startswith("Waiting") else None)
+    results = benchmark.benchmark(data, tokenizer, [0], ["cpu"], report=lines.append)
     torch.set_num_threads(threads)
-    assert results["conditions"] == [{"seed": 0, "device": "cpu", "busy_before": BUSY, "before": QUIET, "after": BATTERY, "settled_after": QUIET}]
-    assert len(waits) == 2 and "50.0% of its processor time idle" in waits[0] and "Battery Power" in waits[1]
+    assert results["conditions"] == [{"seed": 0, "device": "cpu", "before": QUIET, "after": QUIET}]
+    assert results["discarded_passes"] == [{"seed": 0, "device": "cpu", "busy_before": BUSY, "before": QUIET, "after": BATTERY}]
+    notes = [line for line in lines if line.startswith(("Waiting", "Timing seed"))]
+    assert len(notes) == 2 and "50.0% of its processor time idle" in notes[0] and "again" in notes[1] and "Battery Power" in notes[1]
+    assert sum("seed 0, cpu: median" in line for line in lines) == 2 * len(config.BENCHMARK_SYSTEMS)  # every system timed twice

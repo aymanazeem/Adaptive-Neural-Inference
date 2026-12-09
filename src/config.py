@@ -181,11 +181,13 @@ BENCHMARK_BATCH = 64
 BENCHMARK_DEVICES = ("cpu", "mps")
 
 # Timing refuses to start on battery power or with less than this share of processor time idle,
-# measured over this many seconds. Before and after each device's timings it waits up to this long
-# for the machine to settle, and stops if it hasn't.
+# measured over this many seconds. Before each device's timings it waits up to this long for the
+# machine to settle; if the machine is on battery or busy just after them, it times them again, up
+# to this many attempts in all.
 BENCHMARK_MIN_IDLE = 70.0
 BENCHMARK_IDLE_SECONDS = 15
 BENCHMARK_SETTLE_SECONDS = 600
+BENCHMARK_ATTEMPTS = 3
 
 # The systems timed, all declining by distance: the full model; two controls on the two-stage model
 # that give the full model's answers, one running every exit without reading any, one reading

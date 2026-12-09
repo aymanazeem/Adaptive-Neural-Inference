@@ -246,7 +246,7 @@ def latency(summary: dict, timings: dict, path) -> tuple[str, list]:
         checked = f"two_stage, every exit checked, none taken, {DECLINE}"
         if checked in systems:
             cx, cdx = time_of(checked, device)
-            axes.errorbar(cx, y, xerr=cdx, fmt="x", markersize=10, color=COLOURS["two_stage"], label="Two-stage model reading every exit, never stopping early")
+            axes.errorbar(cx, y, xerr=cdx, fmt="x", markersize=10, color=COLOURS["two_stage"], label="Two-stage model checking every exit, never stopping early")
         shallow = [(time_of(f"{name}, last exit, {DECLINE}", device), accuracy_of(f"{name}, last exit, {DECLINE}")) for name in SHALLOW if f"{name}, last exit, {DECLINE}" in systems]
         axes.errorbar([t[0] for t, _ in shallow], [a[0] for _, a in shallow], xerr=[t[1] for t, _ in shallow], yerr=[a[1] for _, a in shallow], fmt="-D", color=COLOURS["shallow"], label="Shallow models, the first 2 to 10 layers")
         for model in NAMES:

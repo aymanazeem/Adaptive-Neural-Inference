@@ -47,8 +47,8 @@ def sample(labels, size: int, seed: int) -> list[int]:
 
 
 class NeverStop:
-    """A rule that lets every exit compute its answer but never reads one back, so nothing waits
-    for the device: timed against the rule that reads every exit, it shows what the reading costs."""
+    """A rule that lets every exit compute its answer but never checks one, so nothing waits for the
+    device: timed against the rule that checks every exit, it shows what the checks cost."""
 
     def __call__(self, position, logits, cls) -> bool:
         return False
@@ -234,7 +234,7 @@ def cpu_idle():
     elsewhere. macOS counts many briefly runnable threads in its load average, so on a quiet Mac
     the load can stay well above the number of busy cores, and idle time is the better guide."""
     try:
-        sampled = subprocess.run(["top", "-l", "2", "-s", str(config.BENCHMARK_IDLE_SECONDS), "-n", "0"], capture_output=True, text=True, check=True, timeout=30).stdout
+        sampled = subprocess.run(["top", "-l", "2", "-s", str(config.BENCHMARK_IDLE_SECONDS), "-n", "0"], capture_output=True, text=True, check=True, timeout=config.BENCHMARK_IDLE_SECONDS + 30).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     usage = [line for line in sampled.splitlines() if line.startswith("CPU usage:")]
@@ -245,16 +245,18 @@ def cpu_idle():
 
 
 def power_mode():
-    """The energy mode macOS's `pmset` reports (0 is automatic, 1 low power, 2 high power), or None."""
+    """The energy mode macOS's `pmset` reports, or None: `powermode` (0 is automatic, 1 low power,
+    2 high power) where it is given, otherwise the older `lowpowermode` (0 or 1)."""
     try:
-        settings = subprocess.run(["pmset", "-g"], capture_output=True, text=True, check=True).stdout.splitlines()
-    except (OSError, subprocess.CalledProcessError):
+        settings = subprocess.run(["pmset", "-g"], capture_output=True, text=True, check=True, timeout=30).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
         return None
+    found = {}
     for line in settings:
-        name, *value = line.split()
+        name, *value = line.split() or [""]
         if name in ("powermode", "lowpowermode") and value and value[0].isdigit():
-            return f"{name} {value[0]}"
-    return None
+            found.setdefault(name, f"{name} {value[0]}")
+    return found.get("powermode") or found.get("lowpowermode")
 
 
 def conditions() -> dict:
@@ -282,71 +284,81 @@ def settled(now: dict) -> dict:
 
 
 def described(now: dict) -> str:
-    return f"on {now['power']} with {now['cpu_idle_percent']}% of its processor time idle"
+    idle = "an unknown share" if now["cpu_idle_percent"] is None else f"{now['cpu_idle_percent']}%"
+    return f"on {now['power'] or 'unknown power'} with {idle} of its processor time idle"
+
+
+def ready(seed: int, device: str, anyway: bool, report) -> dict:
+    """The machine's conditions just before a device's timings. Unless `anyway` is set, if it is on
+    battery or busy, this waits for it to settle, keeping the reading that made it wait, and stops
+    if it doesn't."""
+    record = {"seed": seed, "device": device, "before": conditions()}
+    if not anyway and not suitable(record["before"]):
+        report(f"Waiting up to {config.BENCHMARK_SETTLE_SECONDS / 60:g} minutes before seed {seed} on {device}: the machine is {described(record['before'])}.")
+        record["busy_before"], record["before"] = record["before"], settled(record["before"])
+        if not suitable(record["before"]):
+            raise SystemExit(f"Stopped before seed {seed} on {device}: the machine was still {described(record['before'])}. Run make benchmark again when it is on mains power and quiet.")
+    return record
 
 
 def benchmark(data: Dataset, tokenizer, seeds, devices, anyway: bool = False, report=print) -> dict:
     """Time every system in `config.BENCHMARK_SYSTEMS` for each seed and device. Unless `anyway`
-    is set, it waits for the machine to settle if it is on battery or busy before or after any
-    device's timings, and stops if it doesn't, since those timings could not be compared with the
-    rest."""
+    is set, it waits for the machine to settle before each device's timings, and times them again
+    if it is on battery or busy just after them, since they may have been disturbed; it stops if
+    the machine doesn't settle. The conditions of any timings discarded are kept."""
     evaluation = json.loads((config.RESULTS_DIR / "evaluation_seeds.json").read_text())["runs"]
     chosen = sample(data.test.labels, config.BENCHMARK_REQUESTS, config.BENCHMARK_SAMPLE_SEED)
     rows = pieces(tokenizer, [data.test.texts[i] for i in chosen])
     torch.set_num_threads(config.BENCHMARK_THREADS)
     results = {f"{name}, {system}": {} for name, system in config.BENCHMARK_SYSTEMS}
-    records = []
+    records, discarded = [], []
     for seed in seeds:
         models = {name: load_model(checkpoint_path(name, seed))[0] for name in dict(config.BENCHMARK_SYSTEMS)}
         fingerprints = {name: sha256_of(checkpoint_path(name, seed)) for name in models}
         for device in devices:
-            minutes = config.BENCHMARK_SETTLE_SECONDS / 60
-            record = {"seed": seed, "device": device, "before": conditions()}
-            if not anyway and not suitable(record["before"]):
-                report(f"Waiting up to {minutes:g} minutes before seed {seed} on {device}: the machine is {described(record['before'])}.")
-                record["busy_before"], record["before"] = record["before"], settled(record["before"])
-                if not suitable(record["before"]):
-                    raise SystemExit(f"Stopped before seed {seed} on {device}: the machine was still {described(record['before'])}. Run make benchmark again when it is on mains power and quiet.")
+            for attempt in range(1, config.BENCHMARK_ATTEMPTS + 1):
+                record = ready(seed, device, anyway, report)
+                systems = []
+                for name, system in config.BENCHMARK_SYSTEMS:
+                    run = evaluation[name][str(seed)]
+                    if run["checkpoint_sha256"] != fingerprints[name]:
+                        raise ValueError(f"{name}, seed {seed}: its checkpoint changed after it was evaluated; run make evaluate first")
+                    models[name].to(device)
+                    expected, gflops = offline(name, seed, system, run, chosen)
+                    systems.append((f"{name}, {system}", responder(name, seed, system, models[name], run, torch.device(device)), expected, gflops))
+                # Batches shrink to sizes not seen before. Apple's GPU is assumed to prepare its code
+                # for each new shape the first time it meets it, so one untimed pass in batches comes first.
+                for _, system, _, _ in systems:
+                    time_in_batches(system, rows, config.BENCHMARK_BATCH)
+                timings = {label: [] for label, *_ in systems}
+                rates = {label: [] for label, *_ in systems}
+                agreements = {label: [] for label, *_ in systems}
+                for round_number in range(config.BENCHMARK_ROUNDS):
+                    for label, system, expected, _ in rotated(systems, round_number, config.BENCHMARK_ROUNDS):
+                        seconds, decisions = time_one_at_a_time(system, rows, config.BENCHMARK_WARMUP)
+                        rate, batch_decisions = time_in_batches(system, rows, config.BENCHMARK_BATCH)
+                        timings[label].append(seconds)
+                        rates[label].append(rate)
+                        agreements[label] += [agreement(decisions, expected), agreement(batch_decisions, expected)]
+                for label, system, _, gflops in systems:
+                    entry = results[label].setdefault(device, {"seeds": {}})["seeds"].setdefault(str(seed), {})
+                    entry["agreement_with_evaluation"] = min(agreements[label])
+                    entry["gflops"] = gflops
+                    entry["one_at_a_time"] = summary([s for one_round in timings[label] for s in one_round])
+                    entry["rounds"] = [summary(one_round) for one_round in timings[label]]
+                    # Each batched pass is short, so a passing disturbance moves it a lot: take the middle round.
+                    entry["batched_requests_per_second"] = float(np.median(rates[label]))
+                    entry["batched_rounds"] = rates[label]
+                    entry["weights_mb"] = sum(p.numel() * p.element_size() for p in system.model.parameters()) / 1e6
+                    report(f"{label}, seed {seed}, {device}: median {entry['one_at_a_time']['median_ms']:.2f} ms one at a time, {entry['batched_requests_per_second']:.0f} requests a second in batches of {config.BENCHMARK_BATCH}")
+                record["after"] = conditions()
+                if anyway or suitable(record["after"]):
+                    break
+                discarded.append(record)
+                if attempt == config.BENCHMARK_ATTEMPTS:
+                    raise SystemExit(f"Stopped after seed {seed} on {device}: the machine was {described(record['after'])} just after its timings, {attempt} times running. Run make benchmark again when it is on mains power and quiet.")
+                report(f"Timing seed {seed} on {device} again: just after its timings, the machine was {described(record['after'])}.")
             records.append(record)
-            systems = []
-            for name, system in config.BENCHMARK_SYSTEMS:
-                run = evaluation[name][str(seed)]
-                if run["checkpoint_sha256"] != fingerprints[name]:
-                    raise ValueError(f"{name}, seed {seed}: its checkpoint changed after it was evaluated; run make evaluate first")
-                models[name].to(device)
-                expected, gflops = offline(name, seed, system, run, chosen)
-                systems.append((f"{name}, {system}", responder(name, seed, system, models[name], run, torch.device(device)), expected, gflops))
-            # Batches shrink to sizes not seen before, and Apple's GPU compiles its code for each new
-            # shape the first time, so one untimed pass over the sample in batches comes first.
-            for _, system, _, _ in systems:
-                time_in_batches(system, rows, config.BENCHMARK_BATCH)
-            timings = {label: [] for label, *_ in systems}
-            rates = {label: [] for label, *_ in systems}
-            agreements = {label: [] for label, *_ in systems}
-            for round_number in range(config.BENCHMARK_ROUNDS):
-                for label, system, expected, _ in rotated(systems, round_number, config.BENCHMARK_ROUNDS):
-                    seconds, decisions = time_one_at_a_time(system, rows, config.BENCHMARK_WARMUP)
-                    rate, batch_decisions = time_in_batches(system, rows, config.BENCHMARK_BATCH)
-                    timings[label].append(seconds)
-                    rates[label].append(rate)
-                    agreements[label] += [agreement(decisions, expected), agreement(batch_decisions, expected)]
-            for label, system, _, gflops in systems:
-                entry = results[label].setdefault(device, {"seeds": {}})["seeds"].setdefault(str(seed), {})
-                entry["agreement_with_evaluation"] = min(agreements[label])
-                entry["gflops"] = gflops
-                entry["one_at_a_time"] = summary([s for one_round in timings[label] for s in one_round])
-                entry["rounds"] = [summary(one_round) for one_round in timings[label]]
-                # Each batched pass is short, so a passing disturbance moves it a lot: take the middle round.
-                entry["batched_requests_per_second"] = float(np.median(rates[label]))
-                entry["batched_rounds"] = rates[label]
-                entry["weights_mb"] = sum(p.numel() * p.element_size() for p in system.model.parameters()) / 1e6
-                report(f"{label}, seed {seed}, {device}: median {entry['one_at_a_time']['median_ms']:.2f} ms one at a time, {entry['batched_requests_per_second']:.0f} requests a second in batches of {config.BENCHMARK_BATCH}")
-            record["after"] = conditions()
-            if not anyway and not suitable(record["after"]):
-                report(f"Waiting up to {minutes:g} minutes after seed {seed} on {device}: the machine is {described(record['after'])}.")
-                record["settled_after"] = settled(record["after"])
-                if not suitable(record["settled_after"]):
-                    raise SystemExit(f"Stopped after seed {seed} on {device}: the machine stayed {described(record['settled_after'])}, so its timings may be disturbed. Run make benchmark again when it is on mains power and quiet.")
         del models, systems
         if "mps" in devices:
             torch.mps.empty_cache()
@@ -377,6 +389,7 @@ def benchmark(data: Dataset, tokenizer, seeds, devices, anyway: bool = False, re
             "devices": list(devices),
         },
         "conditions": records,
+        **({"discarded_passes": discarded} if discarded else {}),
         "systems": results,
     }
 
